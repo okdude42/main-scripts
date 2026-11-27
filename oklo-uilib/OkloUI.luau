@@ -13472,17 +13472,10 @@ local function themeCard(app: App, kit: any, entry: { [string]: any }, x: number
     local textX = px + preview + 14
     kit:text(name, textX, y + 26, 15, text, false, true)
     local tag = if cycle then "Animated" else "Still"
-    local dots: { Color3 } = if cycle then { Color.lerp(cycle[1], accent, 0.35), Color.lerp(cycle[3] or cycle[2], accent, 0.65), accent } else { accent }
-    local marks = 8 + (#dots - 1) * 5
-    local tagWidth = 8 + marks + 6 + kit:measure(tag, 11) + 10
+    local tagWidth = kit:measure(tag, 11) + 20
     local tagY = y + 42
     kit:box(textX, tagY, tagWidth, 20, Color.lerp(body, text, 0.09), 1, 10)
-    for index, color in dots do
-        local left = textX + 8 + (index - 1) * 5
-        kit:box(left - 1, tagY + 5, 10, 10, Color.lerp(body, text, 0.09), 1, 5)
-        kit:box(left, tagY + 6, 8, 8, color, 1, 4)
-    end
-    kit:text(tag, textX + 8 + marks + 6, tagY + 10, 11, Color.lerp(entry.Sub, text, 0.6), false, true)
+    kit:text(tag, textX + tagWidth / 2, tagY + 10, 11, Color.lerp(entry.Sub, text, 0.6), true, true)
 
     local side = Kit.SWITCH_H
     local factor = kit.ScreenSize.X / kit.Width
