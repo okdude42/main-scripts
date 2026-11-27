@@ -4028,18 +4028,20 @@ function Section.cards(self: Map, options: Map): Map
             local markKey: string? = if mark and mark.Spec and mark.Spec.finds == finds then mark.Key else nil
             local markLevel: number = if markKey then app.HighlightLevel or 0 else 0
 
+            local fit = inner * 1000 + math.floor(kit:measure("abcdefghijklmnopqrstuvwxyz", 11.5) + 0.5)
+
             local function stacked(spec: Map): boolean
-                if spec.cardStackAt ~= inner then
+                if spec.cardStackAt ~= fit then
                     local name = tostring(spec.cardName or spec.text or "")
                     local need = kit:segmentWidth(cardLabels(spec))
                     spec.cardStack = name ~= "" and kit:measure(name, 12.5) + 16 + need > inner
-                    spec.cardStackAt = inner
+                    spec.cardStackAt = fit
                 end
                 return spec.cardStack == true
             end
             local function noteLines(spec: Map): { string }
-                if spec.noteAt ~= inner then
-                    spec.noteAt = inner
+                if spec.noteAt ~= fit then
+                    spec.noteAt = fit
                     local all: { string } = {}
                     for paragraph in string.gmatch(tostring(spec.text or "") .. "\n", "([^\n]*)\n") do
                         for _, line in wrapLines(kit, paragraph, 11.5, inner - 4, 4) do
@@ -4071,8 +4073,8 @@ function Section.cards(self: Map, options: Map): Map
                 local tallest = 0
                 for index = first, last do
                     local card = items[index]
-                    if card.WrapAt ~= inner then
-                        card.WrapAt = inner
+                    if card.WrapAt ~= fit then
+                        card.WrapAt = fit
                         local lines = if card.Text then wrapLines(kit, tostring(card.Text), 11.5, inner - 4, 2) else {}
                         local changed = card.Lines == nil or #lines ~= #card.Lines
                         if not changed then
@@ -7104,6 +7106,7 @@ local function shellSidebar(app: App, now: number)
         focusHomeSearch(app)
     end, index)
     index += 1
+    local searchEnd = y
     local mains = 0
     local toolCount = 1 + (if #app:settingsTabs() > 0 then 1 else 0) + (if Farm.available(app) then 1 else 0)
     do
@@ -7133,10 +7136,9 @@ local function shellSidebar(app: App, now: number)
         app.RailScroll = scroll
     end
     if pageTotal > 0 then
-        y += 6
-        divider(app, "shell:div:0", x + 6, y, w - 12, reveal)
-        y += 10
+        y += 16
         listTop = y
+        divider(app, "shell:div:0", x + 6, (searchEnd - pitch + SB_ROW + listTop) / 2, w - 12, reveal)
         reach = math.max(0, pageTotal * pitch - (listBottom - listTop))
         if reach < 14 then
             reach = 0
@@ -7184,17 +7186,9 @@ local function shellSidebar(app: App, now: number)
             Painter.scope(nil)
         end
     end
-    do
-        local wideFloor = m.Height - 62 - toolCount * (SB_ROW + 2 + railGap) - 16
-        y += math.max(0, wideFloor - y)
-    end
-    y += 6
-    divider(app, "shell:div:1", x + 6, y, w - 12, reveal)
-    y += 10
-    do
-        local floorY = m.Height - 62 - toolCount * (SB_ROW + 2 + railGap)
-        y += math.max(0, floorY - y) * (app.CompactT or 0)
-    end
+    local pagesEnd = y
+    y = math.max(y + 16, m.Height - 62 - toolCount * pitch)
+    divider(app, "shell:div:1", x + 6, (pagesEnd - pitch + SB_ROW + y) / 2, w - 12, reveal)
     if #app:settingsTabs() > 0 then
         row("shell:nav:settings", "Settings", lucideIcon("settings"), nil, function()
             app:openSettings()

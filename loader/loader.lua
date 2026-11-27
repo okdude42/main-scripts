@@ -2073,7 +2073,7 @@ local HUB_SOURCE = nil
 
 local SIZES = {
     ["hitbox-expander"] = { Width = 700, Height = 460 },
-    ["practical-basketball"] = { Width = 838, Height = 562 },
+    ["practical-basketball"] = { Width = 838, Height = 580 },
     ["saktk51"] = { Width = 860, Height = 540 },
     ["script-hub"] = { Width = 400, Height = 432 },
 }
@@ -2116,7 +2116,7 @@ local SAVED_REGISTRY = [=====[
                 "ScriptUrl": "https://raw.githubusercontent.com/okdude42/main-scripts/main/practical-basketball/pb-core.lua",
                 "Registry": "__PracticalBasketballStop",
                 "Width": 838,
-                "Height": 562,
+                "Height": 580,
                 "GameName": "Practical Basketball",
                 "HomePlace": 80681221431821,
                 "Places": "78438427735992,79672855812610,80681221431821,85576197307056,104645279125178,106120159518740,113883239895081,115491614485922,115776365257536,118669925076970,119587547774646,133311125103681,137269396533485,137939444694121,138505112166361",

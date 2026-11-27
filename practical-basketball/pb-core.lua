@@ -10416,7 +10416,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
         Items = {
             {
                 Title = "Auto Green",
-                Text = "Lets go of your shot on the green. Press or hold E or your controller shoot button, a short press still greens",
+                Text = "Lets go of your shot on the green, with E or your controller shoot button",
                 Flag = "AutoGreen",
                 Default = defaults.AutoGreen,
                 Keywords = "release perfect timing shoot tap ping meter",
@@ -10644,15 +10644,58 @@ function Interface.build(ui: any, actions: { [string]: any }?)
     })
 
     local handleTab = ui:tab("Handle")
-    local handle = handleTab:section("HANDLE")
-    local autoMoves: { { [string]: any } } = {
-        slider("Pressure Distance", "PassPressure", 2, 15, 1, studs),
-        slider("Guarded Distance", "DribbleRange", 3, 15, 1, studs),
-        note("Moves When Guarded plays one of the moves ticked below at random, never the same one twice in a row"),
-    }
+    local auto = handleTab:section("Auto Dribble")
+    local moves = handleTab:section("Moves & Combos")
+    local glides = handleTab:section("Glides")
+    auto:cards({
+        Columns = 1,
+        Items = {
+            {
+                Title = "Auto Dribble",
+                Text = "Does a move when a defender is on you, picked at random from the moves ticked below",
+                Flag = "AutoDribble",
+                Default = defaults.AutoDribble,
+                Keywords = "auto dribble moves when guarded random select choose pick which moves",
+                Controls = {
+                    slider("Guarded Distance", "DribbleRange", 3, 15, 1, studs),
+                    note("never the same move twice in a row. it waits while loop combo is on"),
+                },
+            },
+        },
+    })
+    local autoMoves: { { [string]: any } } = {}
     for _, entry in Config.MOVE_KEYS do
-        table.insert(autoMoves, toggle("Use " .. entry[1], "AutoMove" .. entry[2]))
+        table.insert(autoMoves, {
+            Name = "Use " .. entry[1],
+            Short = entry[1],
+            Flag = "AutoMove" .. entry[2],
+            Default = defaults["AutoMove" .. entry[2]],
+            Requires = "AutoDribble",
+            Keywords = "auto dribble moves",
+        })
     end
+    auto:chips({ Items = autoMoves })
+    auto:cards({
+        Columns = 2,
+        Pack = true,
+        Items = {
+            {
+                Title = "Auto Pass",
+                Text = "Passes to an open teammate when a defender is on you",
+                Flag = "AutoPass",
+                Default = defaults.AutoPass,
+                Keywords = "pass to open teammate ball handler",
+                Controls = { slider("Pressure Distance", "PassPressure", 2, 15, 1, studs) },
+            },
+            {
+                Title = "Auto Ankle Break",
+                Text = "Crosses the other way the moment your defender leans or slides",
+                Flag = "AutoAnkle",
+                Default = defaults.AutoAnkle,
+                Keywords = "ankle break crossover beat defender",
+            },
+        },
+    })
     local padMoves: { { [string]: any } } = {}
     for _, entry in Config.PAD_MOVES do
         table.insert(padMoves, toggle("Use " .. entry[1], "PadMove" .. entry[2]))
@@ -10662,7 +10705,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
         ui:flag("PadPos" .. entry[2] .. "X", defaults["PadPos" .. entry[2] .. "X"])
         ui:flag("PadPos" .. entry[2] .. "Y", defaults["PadPos" .. entry[2] .. "Y"])
     end
-    handle:cards({
+    moves:cards({
         Columns = 2,
         Pack = true,
         Items = {
@@ -10680,21 +10723,8 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                     toggle("Loop Combo", "DribbleCombo"),
                     toggle("Stop After One Loop", "ComboOnce"),
                     toggle("Only When Guarded", "ComboGuarded"),
-                    note("only when guarded uses guarded distance from the ball handler card"),
+                    note("only when guarded uses guarded distance from the auto dribble card"),
                 },
-            },
-            {
-                Title = "Ball Handler",
-                Text = "Passes and moves for you when a defender is on you",
-                Controls = { toggle("Pass To Open Teammate", "AutoPass"), toggle("Moves When Guarded", "AutoDribble") },
-                Advanced = autoMoves,
-            },
-            {
-                Title = "Auto Ankle Break",
-                Text = "Crosses the other way the moment your defender leans or slides",
-                Flag = "AutoAnkle",
-                Default = defaults.AutoAnkle,
-                Keywords = "ankle break crossover beat defender",
             },
             {
                 Title = "Move Keys",
@@ -10741,8 +10771,8 @@ function Interface.build(ui: any, actions: { [string]: any }?)
             end,
         })
     end
-    handle:grid({ Items = tiles, Columns = 3, TileHeight = 78 })
-    handle:cards({
+    moves:grid({ Items = tiles, Columns = 3, TileHeight = 78 })
+    glides:cards({
         Columns = 2,
         Pack = true,
         Items = {
@@ -10767,7 +10797,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
             },
             {
                 Title = "Gather Step Glide",
-                Text = "Keeps your full run speed through a hop step or gather toward the rim, then eases off. It stays off inside layup range",
+                Text = "Keeps your run speed through a hop step or gather, off inside layup range",
                 Flag = "GatherGlide",
                 Default = defaults.GatherGlide,
                 Controls = { slider("Top Speed", "GatherGlideSpeed", 4, 16, 1, number) },
@@ -10778,7 +10808,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
             },
             {
                 Title = "Shot Glide",
-                Text = "Keeps you moving on your line as the shot starts, then eases off. It never carries you into layup range",
+                Text = "Keeps you moving as your shot starts, never into layup range",
                 Flag = "ShotGlide",
                 Default = defaults.ShotGlide,
                 Controls = { slider("Top Speed", "ShotGlideSpeed", 3, 16, 1, number) },
@@ -10799,12 +10829,14 @@ function Interface.build(ui: any, actions: { [string]: any }?)
             {
                 Title = "Speed And Stamina",
                 Text = "Sprinting and staying fast when tired",
-                Controls = { toggle("Always Sprint", "AlwaysSprint"), toggle("Always Full Speed", "FullSpeed"), toggle("Full Stamina Bar (client only)", "InfStamina") },
+                Keywords = "stamina client only",
+                Controls = { toggle("Always Sprint", "AlwaysSprint"), toggle("Always Full Speed", "FullSpeed"), toggle("Full Stamina Bar", "InfStamina") },
                 Advanced = { toggle("Custom Walk Speed (!)", "CustomSpeed"), slider("Walk Speed", "WalkSpeed", 8, 20, 1, number) },
             },
             {
-                Title = "Status",
+                Title = "No Slowdowns",
                 Text = "Clears what the game slows you down with",
+                Keywords = "status stun debounce cold zone",
                 Controls = { toggle("No Stun", "NoStun"), toggle("No Debounce", "NoDebounce"), toggle("No Cold Zone", "NoCold") },
             },
             {
@@ -10814,17 +10846,6 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                 Default = defaults.MaxStats,
                 Keywords = "acceleration ball handle handling lateral defense guard slide speed rating stats 99 max build",
                 Controls = { toggle("Max Acceleration", "MaxAcceleration"), toggle("Max Ball Handle", "MaxBallHandle"), toggle("Max Lateral Speed", "MaxLateral") },
-            },
-            {
-                Title = "Privacy",
-                Text = "Blurs your own username everywhere it shows",
-                Keywords = "hide username name display blur streamer record remove custom text everyone",
-                Controls = { toggle("Hide Username", "HideName") },
-                Advanced = {
-                    toggle("Apply To Everyone", "HideEveryone"),
-                    toggle("Remove Instead Of Blur", "HideRemove"),
-                    { Type = "Input", Name = "Custom Text", Flag = "HideText", Default = defaults.HideText, MaxLength = 24 },
-                },
             },
             {
                 Title = "Park",
@@ -10843,6 +10864,17 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                     { Type = "Button", Name = "Find Dead Server", Label = "Find", Callback = function()
                         act("findServer")
                     end },
+                },
+            },
+            {
+                Title = "Privacy",
+                Text = "Blurs your own username everywhere it shows",
+                Keywords = "hide username name display blur streamer record remove custom text everyone",
+                Controls = { toggle("Hide Username", "HideName") },
+                Advanced = {
+                    toggle("Apply To Everyone", "HideEveryone"),
+                    toggle("Remove Instead Of Blur", "HideRemove"),
+                    { Type = "Input", Name = "Custom Text", Flag = "HideText", Default = defaults.HideText, MaxLength = 24 },
                 },
             },
         },
@@ -10933,7 +10965,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                 Title = "Auto Dribble",
                 Text = "why it waits a bit before moving",
                 Keywords = "auto dribble moves when guarded wait slow",
-                Controls = { note("moves when guarded only does a move with the ball, away from the rim, when a defender is inside guarded distance, so make that bigger if u want it to start earlier") },
+                Controls = { note("auto dribble only does a move with the ball, away from the rim, when a defender is inside guarded distance, so make that bigger if u want it to start earlier") },
             },
             {
                 Title = "Auto Guard",
@@ -11213,7 +11245,7 @@ return function(OkloUI: any, reload: () -> (), Loader: any): Map?
         FirstRunInvite = true,
         Thanks = true,
         Width = 838,
-        Height = 562,
+        Height = 580,
         SidebarWidth = 200,
         BoldTitles = true,
         Theme = "Default",
