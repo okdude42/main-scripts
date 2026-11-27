@@ -2923,8 +2923,12 @@ local function launch()
         end
     end
 
-    local running = type(globals()[CONFIG.Registry]) == "function"
-    local faster = fasterLoader() or running
+    local faster = fasterLoader()
+    local previous = globals()[CONFIG.Registry]
+    if not faster and type(previous) == "function" then
+        pcall(previous)
+        task.wait(1)
+    end
     local played, problem = pcall(Intro.play, style({ Run = load, Done = start, Fast = faster }))
     if not played then
         warn(NAME .. " loader: the intro could not play, starting without it: " .. tostring(problem))

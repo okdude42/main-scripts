@@ -10441,9 +10441,9 @@ function Interface.build(ui: any, actions: { [string]: any }?)
     end
     ui:home({
         QuickStart = {
-            presetCard(2, "Light help that looks human", "target"),
-            presetCard(3, "Green, defense and soft glides", "shield"),
-            presetCard(4, "Every feature on, risky ones too", "zap"),
+            presetCard(2, "Auto Green, sometimes misses", "target"),
+            presetCard(3, "Green, guard and glide", "shield"),
+            presetCard(4, "Every helper, visual and status option on", "zap"),
             presetCard(1, "Every feature off", "eye"),
         },
     })

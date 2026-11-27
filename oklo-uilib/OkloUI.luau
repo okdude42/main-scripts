@@ -7432,7 +7432,7 @@ local function quickCard(app: App, number: number, card: { [string]: any }, x: n
     local title = clipped(tostring(card.Title or ""), titleSize, (w - textX - right) * unit, Painter.bold())
     local bodySize = math.max(MIN_TEXT, math.floor(11.5 * app.TextScale + 0.5))
     local body = cardText(app, card, on)
-    local lines = if body == "" then {} else wrapText(body, bodySize, (w - textX - 14) * unit, 2)
+    local lines = if body == "" then {} else wrapText(body, bodySize, (w - textX - (if on ~= nil then 36 else 14)) * unit, 2)
     local titleY = if #lines == 0 then CARD_H / 2 elseif #lines == 1 then CARD_H / 2 - 7 else CARD_H / 2 - 14
     Painter.text(title, whole(position + Vector2.new(textX * unit, titleY * unit)), titleSize, pal.Text, app.Alpha.Text * alpha, Z_NAV_TEXT, false, true, Painter.bold())
     for line, text in lines do
