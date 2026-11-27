@@ -437,6 +437,15 @@ end
 
 return Config
 end
+modules["env"] = function(...)
+
+local function genv(): any
+    local ok, env = pcall(getgenv)
+    return if ok and type(env) == "table" then env else _G
+end
+
+return genv
+end
 modules["expander"] = function(...)
 
 local Expander = {}
@@ -1065,7 +1074,11 @@ local function toggle(instance: any)
     if instance == workspaceService then
         return
     end
-    session.Selected[instance] = if session.Selected[instance] then nil else true
+    if session.Selected[instance] then
+        session.Selected[instance] = nil
+    else
+        session.Selected[instance] = true
+    end
 end
 
 function Explorer.open(ui: any, flag: string)
@@ -2014,6 +2027,7 @@ end
 modules["main"] = function(...)
 
 local import: (string) -> any = ...
+local genv: typeof(require("./env")) = import("env")
 local Blacklist: typeof(require("./blacklist")) = import("blacklist")
 local Changelog: typeof(require("./changelog")) = import("changelog")
 local Config: typeof(require("./config")) = import("config")
@@ -2041,7 +2055,7 @@ type Shown = { Root: any, Size: Vector3, Npc: boolean, Box: boolean, Text: strin
 type Candidate = { Player: any, Distance: number, Root: any, Edge: number, Health: number? }
 
 local function stopPrevious()
-    local previous = getgenv()[REGISTRY]
+    local previous = genv()[REGISTRY]
     if type(previous) == "function" then
         pcall(previous)
     end
@@ -2071,7 +2085,7 @@ return function(OkloUI: any, reload: () -> (), Loader: any): Map?
             return
         end
         running = false
-        getgenv()[REGISTRY] = nil
+        genv()[REGISTRY] = nil
         for _, link in connections do
             pcall(function()
                 link:Disconnect()
@@ -2084,7 +2098,7 @@ return function(OkloUI: any, reload: () -> (), Loader: any): Map?
         if unbindSync then
             unbindSync()
         end
-        local hook = getgenv()[HUB_HOOK]
+        local hook = genv()[HUB_HOOK]
         if type(hook) == "function" then
             pcall(hook, "Expander")
         end
@@ -2406,7 +2420,7 @@ return function(OkloUI: any, reload: () -> (), Loader: any): Map?
     unbindSync = Expander.bindSync({ playerExpander, npcExpander })
     ui:onFrame(draw)
     ui:start()
-    getgenv()[REGISTRY] = function()
+    genv()[REGISTRY] = function()
         ui:unload()
     end
 
@@ -3097,14 +3111,45 @@ local UI_URL = "https://raw.githubusercontent.com/okdude42/main-scripts/main/okl
 local Loader = (...) or { teleport = function() end }
 
 local function fetch(url)
-    local ok, response = pcall(request, { Url = url, Method = "GET" })
-    if ok and type(response) == "table" and type(response.Body) == "string" and response.Body ~= "" and (tonumber(response.StatusCode) or 200) < 400 then
-        return response.Body
+    for attempt = 1, 3 do
+        local stop = false
+        for _, pick in { function() return request end, function() return http_request end, function() return syn.request end, function() return http.request end, function() return fluxus.request end } do
+            local picked, send = pcall(pick)
+            if picked and type(send) == "function" then
+                local ok, response = pcall(send, { Url = url, Method = "GET" })
+                if ok and type(response) == "table" then
+                    local code = tonumber(response.StatusCode)
+                    if response.Success ~= false and type(response.Body) == "string" and response.Body ~= "" and (code or 200) < 400 then
+                        return response.Body
+                    end
+                    if code == 429 or code == 403 then
+                        stop = true
+                    end
+                    if code and code >= 100 then
+                        break
+                    end
+                end
+            end
+        end
+        local got, body = pcall(function()
+            return game:HttpGet(url)
+        end)
+        if not got and (string.find(tostring(body), "valid member", 1, true) or string.find(tostring(body), "nil value", 1, true)) then
+            got, body = pcall(function()
+                return game:HttpGetAsync(url)
+            end)
+        end
+        if got and type(body) == "string" and body ~= "" then
+            return body
+        end
+        if stop then
+            return nil
+        end
+        if attempt < 3 then
+            task.wait(attempt)
+        end
     end
-    local got, body = pcall(function()
-        return game:HttpGet(url)
-    end)
-    return if got and type(body) == "string" and body ~= "" then body else nil
+    return nil
 end
 
 local function globals()
@@ -3138,5 +3183,4 @@ local function launch()
 end
 
 return launch()
-
 

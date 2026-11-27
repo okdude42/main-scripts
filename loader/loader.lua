@@ -15,6 +15,11 @@ if type(CONFIG) ~= "table" then
     }
 end
 
+local MISSING = {}
+local function globals()
+    local ok, env = pcall(getgenv)
+    return if ok and type(env) == "table" then env else _G
+end
 do
 local missing = {}
 local function present(name)
@@ -35,11 +40,64 @@ local function put(name, fn)
         end
     end)
 end
+local function adopt(name, fn)
+    pcall(function()
+        getfenv()[name] = fn
+    end)
+    pcall(function()
+        local shared = getgenv()
+        if type(shared) == "table" and shared[name] == nil then
+            shared[name] = fn
+        end
+    end)
+end
+local function find(path)
+    local ok, value = pcall(function()
+        local scope = getfenv()
+        for key in string.gmatch(path, "[^.]+") do
+            if type(scope) ~= "table" then
+                return nil
+            end
+            scope = scope[key]
+        end
+        return scope
+    end)
+    if ok and type(value) == "function" then
+        return value
+    end
+    return nil
+end
 if not present("getgenv") then
     local shared = if type(_G) == "table" then _G else {}
     put("getgenv", function()
         return shared
     end)
+end
+local ALIASES = {
+    request = { "http_request", "syn.request", "fluxus.request", "http.request", "httprequest" },
+    queue_on_teleport = { "queueonteleport", "syn.queue_on_teleport", "fluxus.queue_on_teleport" },
+    setclipboard = { "toclipboard", "set_clipboard", "Clipboard.set" },
+    getcustomasset = { "getsynasset" },
+    gethui = { "get_hidden_gui", "gethiddenui" },
+    identifyexecutor = { "getexecutorname" },
+    delfile = { "deletefile" },
+    delfolder = { "deletefolder" },
+    setthreadidentity = { "set_thread_identity", "setidentity", "setthreadcontext", "syn.set_thread_identity" },
+    getthreadidentity = { "get_thread_identity", "getidentity", "getthreadcontext", "syn.get_thread_identity" },
+    getnamecallmethod = { "get_namecall_method" },
+    setreadonly = { "set_readonly", "make_readonly" },
+    getrawmetatable = { "get_raw_metatable" },
+}
+for name, options in ALIASES do
+    if not present(name) then
+        for _, option in options do
+            local fn = find(option)
+            if fn then
+                adopt(name, fn)
+                break
+            end
+        end
+    end
 end
 for _, name in { "isfile", "isfolder" } do
     if not present(name) then
@@ -55,6 +113,7 @@ for _, name in { "readfile", "writefile", "makefolder" } do
         end)
     end
 end
+MISSING = missing
 if #missing > 0 then
     warn("oklo loader: this executor is missing " .. table.concat(missing, ", ") .. ", the script runs without them")
 end
@@ -107,11 +166,33 @@ local function try(fn, ...)
     return nil
 end
 
+local function globals()
+    local ok, env = pcall(getgenv)
+    return if ok and type(env) == "table" then env else _G
+end
+
+local function senders()
+    local list, seen = {}, {}
+    for _, pick in {
+        function() return request end,
+        function() return http_request end,
+        function() return syn.request end,
+        function() return http.request end,
+        function() return fluxus.request end,
+    } do
+        local ok, send = pcall(pick)
+        if ok and type(send) == "function" and not seen[send] then
+            seen[send] = true
+            table.insert(list, send)
+        end
+    end
+    return list
+end
+
 local function fetch(url)
-    local send = request or http_request
-    if send then
+    for _, send in ipairs(senders()) do
         local response = try(send, { Url = url, Method = "GET" })
-        if type(response) == "table" and type(response.Body) == "string" and #response.Body > 0 and (tonumber(response.StatusCode) or 200) < 400 then
+        if type(response) == "table" and response.Success ~= false and type(response.Body) == "string" and #response.Body > 0 and (tonumber(response.StatusCode) or 200) < 400 then
             return response.Body
         end
     end
@@ -216,12 +297,16 @@ local function hostGui()
     gui.IgnoreGuiInset = true
     gui.DisplayOrder = 2147483647
     gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-    local parent = try(function()
+    local function usable(parent)
+        return parent ~= nil and pcall(function()
+            gui.Parent = parent
+        end) and gui.Parent ~= nil
+    end
+    local _ = usable(try(function()
         return gethui()
-    end) or try(function()
+    end)) or usable(try(function()
         return game:GetService("CoreGui")
-    end) or Players.LocalPlayer:WaitForChild("PlayerGui")
-    gui.Parent = parent
+    end)) or usable(Players.LocalPlayer and Players.LocalPlayer:WaitForChild("PlayerGui", 10))
     return gui
 end
 
@@ -522,7 +607,7 @@ function Loader.play(opts)
     local accent = opts.Accent or info.Accent
     local early = opts.Preload == true and opts.Done ~= nil
     pcall(function()
-        getgenv().__OkloReveal = nil
+        globals().__OkloReveal = nil
     end)
 
     local noticeOpts = opts.Notice
@@ -568,7 +653,7 @@ function Loader.play(opts)
     local playScale = fullScale * play
     local windowRadius = round(math.max(12, round(36 * fullScale)) * 0.46)
     pcall(function()
-        getgenv().__OkloCard = { Main = mainColor, Accent = accent, Spin = SPIN_SPEED, Radius = windowRadius, Scale = fullScale }
+        globals().__OkloCard = { Main = mainColor, Accent = accent, Spin = SPIN_SPEED, Radius = windowRadius, Scale = fullScale }
     end)
 
     local gui = hostGui()
@@ -874,7 +959,7 @@ function Loader.play(opts)
             bars[i] = bar
         end
 
-        local halo = shape(art, true)
+        local flare = shape(art, true)
         local core = shape(art, true)
 
         function updateArt(t)
@@ -926,9 +1011,9 @@ function Loader.play(opts)
             core.Position = UDim2.fromOffset(round(mx), round(my))
             core.BackgroundTransparency = 1 - appear
             local haloSize2 = round(m * 0.26 * pulse)
-            halo.Size = UDim2.fromOffset(haloSize2, haloSize2)
-            halo.Position = core.Position
-            halo.BackgroundTransparency = 1 - 0.1 * appear
+            flare.Size = UDim2.fromOffset(haloSize2, haloSize2)
+            flare.Position = core.Position
+            flare.BackgroundTransparency = 1 - 0.1 * appear
         end
     end
 
@@ -1002,7 +1087,7 @@ function Loader.play(opts)
     local preloaded = false
     local dropped = false
     pcall(function()
-        getgenv().__OkloDrawn = nil
+        globals().__OkloDrawn = nil
     end)
     local shown = false
     local fade = 0
@@ -1021,13 +1106,13 @@ function Loader.play(opts)
                 shown = true
                 coverAt = now
                 pcall(function()
-                    getgenv().__OkloCardUp = true
+                    globals().__OkloCardUp = true
                 end)
             end
             if coverAt and not morphStart then
                 local waiting = false
                 pcall(function()
-                    waiting = getgenv().__OkloCardUp == true
+                    waiting = globals().__OkloCardUp == true
                 end)
                 if not waiting or now - coverAt > 0.25 then
                     morphStart = now
@@ -1108,18 +1193,18 @@ function Loader.play(opts)
         if closing and not doneCalled and raw >= 1 and preloaded then
             doneCalled = true
             pcall(function()
-                getgenv().__OkloReveal = true
+                globals().__OkloReveal = true
             end)
             doneAt = os.clock()
         elseif closing and not doneCalled and raw >= 1 then
             doneCalled = true
             task.spawn(function()
                 pcall(function()
-                    getgenv().__OkloHandoff = true
+                    globals().__OkloHandoff = true
                 end)
                 local ok, err = pcall(done)
                 pcall(function()
-                    getgenv().__OkloHandoff = nil
+                    globals().__OkloHandoff = nil
                 end)
                 doneAt = os.clock()
                 if not ok then
@@ -1130,14 +1215,14 @@ function Loader.play(opts)
         if doneCalled and not dropped then
             local drawn = nil
             pcall(function()
-                drawn = getgenv().__OkloDrawn
+                drawn = globals().__OkloDrawn
             end)
             if drawn == true then
                 dropped = true
                 gui.Enabled = false
                 pcall(function()
-                    getgenv().__OkloDrawn = "gone"
-                    getgenv().__OkloCard = nil
+                    globals().__OkloDrawn = "gone"
+                    globals().__OkloCard = nil
                 end)
             end
         end
@@ -1265,7 +1350,7 @@ function Loader.play(opts)
             preloaded = true
             task.spawn(function()
                 pcall(function()
-                    getgenv().__OkloPreload = true
+                    globals().__OkloPreload = true
                 end)
                 local ok, err = pcall(done)
                 if not ok then
@@ -1277,7 +1362,7 @@ function Loader.play(opts)
         if buildFrom and not built then
             local answer = nil
             pcall(function()
-                answer = getgenv().__OkloPreload
+                answer = globals().__OkloPreload
             end)
             built = answer == "built" or os.clock() - buildFrom > 15
         end
@@ -1285,7 +1370,7 @@ function Loader.play(opts)
     end
     if early then
         pcall(function()
-            getgenv().__OkloPreload = nil
+            globals().__OkloPreload = nil
         end)
     end
     if noticeOpts then
@@ -1312,14 +1397,81 @@ function Loader.play(opts)
     gui:Destroy()
 end
 
+local function bareNotice(opts)
+    local gui = hostGui()
+    gui.Name = "OkloLoaderNotice"
+    local card = Instance.new("Frame")
+    card.AnchorPoint = Vector2.new(0.5, 0.5)
+    card.Position = UDim2.fromScale(0.5, 0.5)
+    card.Size = UDim2.fromOffset(360, 0)
+    card.AutomaticSize = Enum.AutomaticSize.Y
+    card.BackgroundColor3 = opts.Main or Color3.fromRGB(8, 8, 10)
+    card.BorderSizePixel = 0
+    card.Parent = gui
+    local round = Instance.new("UICorner")
+    round.CornerRadius = UDim.new(0, 12)
+    round.Parent = card
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop, pad.PaddingBottom, pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 14), UDim.new(0, 14), UDim.new(0, 16), UDim.new(0, 16)
+    pad.Parent = card
+    local list = Instance.new("UIListLayout")
+    list.Padding = UDim.new(0, 8)
+    list.SortOrder = Enum.SortOrder.LayoutOrder
+    list.Parent = card
+    local order = 0
+    for _, line in ipairs(opts.Lines or {}) do
+        order += 1
+        local label = Instance.new("TextLabel")
+        label.BackgroundTransparency = 1
+        label.Size = UDim2.new(1, 0, 0, 0)
+        label.AutomaticSize = Enum.AutomaticSize.Y
+        label.TextWrapped = true
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Font = Enum.Font.GothamMedium
+        label.TextSize = 14
+        label.TextColor3 = Color3.fromRGB(235, 235, 242)
+        label.Text = (tostring(line):gsub("<[^>]*>", ""))
+        label.LayoutOrder = order
+        label.Parent = card
+    end
+    local close = Instance.new("TextButton")
+    close.Size = UDim2.new(1, 0, 0, 30)
+    close.BackgroundColor3 = opts.Accent or Color3.fromRGB(235, 235, 242)
+    close.TextColor3 = Color3.fromRGB(8, 8, 10)
+    close.Font = Enum.Font.GothamBold
+    close.TextSize = 14
+    close.Text = "Close"
+    close.LayoutOrder = order + 1
+    close.Parent = card
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = close
+    local function dismiss()
+        pcall(function()
+            gui:Destroy()
+        end)
+        if opts.OnClose then
+            pcall(opts.OnClose)
+        end
+    end
+    close.MouseButton1Click:Connect(dismiss)
+    task.delay(30, dismiss)
+end
+
 function Loader.notice(opts)
-    task.spawn(Loader.play, {
-        Theme = opts.Theme,
-        Main = opts.Main,
-        Accent = opts.Accent,
-        Size = opts.Size,
-        Notice = opts,
-    })
+    task.spawn(function()
+        local ok, problem = pcall(Loader.play, {
+            Theme = opts.Theme,
+            Main = opts.Main,
+            Accent = opts.Accent,
+            Size = opts.Size,
+            Notice = opts,
+        })
+        if not ok then
+            warn("[OkloLoader] the notice card failed: " .. tostring(problem))
+            pcall(bareNotice, opts)
+        end
+    end)
 end
 
 return Loader
@@ -1418,8 +1570,19 @@ local function joinDiscord(discord)
     local code = string.match(discord, "discord%.gg/([%w%-_]+)")
     if code and type(request) == "function" then
         task.spawn(function()
-            local http = game:GetService("HttpService")
-            local body = http:JSONEncode({ cmd = "INVITE_BROWSER", args = { code = code }, nonce = http:GenerateGUID(false) })
+            local made, body = pcall(function()
+                local web = game:GetService("HttpService")
+                local worked, nonce = pcall(function()
+                    return web:GenerateGUID(false)
+                end)
+                if not worked or type(nonce) ~= "string" then
+                    nonce = tostring(os.clock()) .. tostring(math.random(1000000000))
+                end
+                return web:JSONEncode({ cmd = "INVITE_BROWSER", args = { code = code }, nonce = nonce })
+            end)
+            if not made then
+                return
+            end
             for port = 6463, 6472 do
                 local ok, response = pcall(function()
                     return request({
@@ -1506,23 +1669,29 @@ end)()
 
 local Session = (function()
 return function()
-    local env = getgenv()
+    local env = globals()
     if env.__OkloSession then
         return
     end
     env.__OkloSession = true
     local players = game:GetService("Players")
     local me = players.LocalPlayer
-    local virtualUser = game:GetService("VirtualUser")
     local teleport = game:GetService("TeleportService")
-    me.Idled:Connect(function()
-        virtualUser:CaptureController()
-        virtualUser:ClickButton2(Vector2.zero)
+    pcall(function()
+        local virtualUser = game:GetService("VirtualUser")
+        me.Idled:Connect(function()
+            pcall(function()
+                virtualUser:CaptureController()
+                virtualUser:ClickButton2(Vector2.zero)
+            end)
+        end)
     end)
-    game:GetService("GuiService").ErrorMessageChanged:Connect(function()
-        task.wait(2)
-        pcall(function()
-            teleport:Teleport(game.PlaceId, me)
+    pcall(function()
+        game:GetService("GuiService").ErrorMessageChanged:Connect(function()
+            task.wait(2)
+            pcall(function()
+                teleport:Teleport(game.PlaceId, me)
+            end)
         end)
     end)
 end
@@ -1554,6 +1723,43 @@ end
 end)()
 
 local Teleport = (function()
+local SAY = [=[
+local function say(text)
+    pcall(function()
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "OkloNotice"
+        gui.ResetOnSpawn = false
+        gui.DisplayOrder = 2147483647
+        local label = Instance.new("TextLabel")
+        label.AnchorPoint = Vector2.new(0.5, 0)
+        label.Position = UDim2.new(0.5, 0, 0, 24)
+        label.Size = UDim2.fromOffset(440, 52)
+        label.BackgroundColor3 = Color3.fromRGB(8, 8, 10)
+        label.TextColor3 = Color3.fromRGB(235, 235, 242)
+        label.Font = Enum.Font.GothamMedium
+        label.TextSize = 15
+        label.TextWrapped = true
+        label.Text = text
+        label.Parent = gui
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 12)
+        corner.Parent = label
+        local found, hidden = pcall(function()
+            return gethui()
+        end)
+        local placed = pcall(function()
+            gui.Parent = if found and hidden then hidden else game:GetService("CoreGui")
+        end)
+        if not placed or not gui.Parent then
+            gui.Parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui", 10)
+        end
+        task.delay(15, function()
+            gui:Destroy()
+        end)
+    end)
+end
+]=]
+
 local function literal(value)
     if type(value) == "string" then
         return string.format("%q", value)
@@ -1589,7 +1795,7 @@ return function(config, loaderUrl, gate, enabled)
     end
     local where = "true"
     if type(gate) == "table" and tonumber(gate.GameId) then
-        where = "game.GameId == " .. string.format("%.0f", tonumber(gate.GameId))
+        where = "game.GameId == " .. string.format("%.0f", tonumber(gate.GameId) :: number)
     elseif type(gate) == "table" and type(gate.Places) == "string" and gate.Places ~= "" then
         where = 'string.find("," .. ' .. literal(gate.Places) .. ' .. ",", "," .. game.PlaceId .. ",", 1, true) ~= nil'
     end
@@ -1613,8 +1819,10 @@ return function(config, loaderUrl, gate, enabled)
         end)
     end
     local function build()
+        local reload = literal(name .. " could not reload after the teleport. Run it again from your executor.")
         return table.concat({
-            "local env = getgenv()",
+            SAY,
+            "local env = (function() local ok, shared = pcall(getgenv) if ok and type(shared) == 'table' then return shared end return _G end)()",
             "local guard = " .. literal("__OkloQueued_" .. id),
             "if not game:IsLoaded() then game.Loaded:Wait() end",
             "if env[guard] == game.JobId then return end",
@@ -1624,25 +1832,52 @@ return function(config, loaderUrl, gate, enabled)
             "local off = marker ~= '' and pcall(isfile, marker) and isfile(marker) and readfile(marker) == " .. literal(game.JobId),
             "if off then return end",
             "local url = " .. literal(loaderUrl),
-            "local source",
-            "for attempt = 1, 3 do",
-            "local got, response = pcall(request, { Url = url, Method = 'GET' })",
-            "if got and type(response) == 'table' and type(response.Body) == 'string' and response.Body ~= '' and (tonumber(response.StatusCode) or 200) < 400 then source = response.Body break end",
-            "local fetched, body = pcall(game.HttpGet, game, url)",
-            "if fetched and type(body) == 'string' and body ~= '' then source = body break end",
+            "local function senders()",
+            "local list, seen = {}, {}",
+            "for _, pick in { function() return request end, function() return http_request end, function() return syn.request end, function() return http.request end, function() return fluxus.request end } do",
+            "local ok, send = pcall(pick)",
+            "if ok and type(send) == 'function' and not seen[send] then seen[send] = true list[#list + 1] = send end",
+            "end",
+            "return list",
+            "end",
+            "local function viaGame()",
+            "local fetched, body = pcall(function() return game:HttpGet(url) end)",
+            "if not fetched and (string.find(tostring(body), 'valid member', 1, true) or string.find(tostring(body), 'nil value', 1, true)) then fetched, body = pcall(function() return game:HttpGetAsync(url) end) end",
+            "if fetched and type(body) == 'string' and body ~= '' then return body end",
+            "end",
+            "local source, stop",
+            "for attempt = 1, 4 do",
+            "for _, send in senders() do",
+            "local got, response = pcall(send, { Url = url, Method = 'GET' })",
+            "if got and type(response) == 'table' then",
+            "local code = tonumber(response.StatusCode)",
+            "if response.Success ~= false and type(response.Body) == 'string' and response.Body ~= '' and (code or 200) < 400 then source = response.Body break end",
+            "if code == 429 or code == 403 then stop = true end",
+            "if code and code >= 100 then break end",
+            "end",
+            "end",
+            "if not source then source = viaGame() end",
+            "if source or stop then break end",
             "task.wait(attempt * 2)",
             "end",
             "local chunk = source and loadstring(source, 'loader')",
-            "if not chunk then warn(" .. literal(name .. " reload after teleport: could not download the loader") .. ") return end",
+            "if not chunk then",
+            "warn(" .. literal(name .. " reload after teleport: could not download the loader") .. ")",
+            "say(" .. reload .. ")",
+            "return",
+            "end",
             "local config = {" .. table.concat(rows, " ") .. " FromTeleport = true}",
             "local fine, problem = xpcall(chunk, function(message) return tostring(message) .. '\\n' .. debug.traceback() end, config)",
-            "if not fine then warn(" .. literal(name .. " reload after teleport failed: ") .. " .. tostring(problem)) end",
+            "if not fine then",
+            "warn(" .. literal(name .. " reload after teleport failed: ") .. " .. tostring(problem))",
+            "say(" .. reload .. ")",
+            "end",
         }, "\n")
     end
-    local held = getgenv().__OkloTeleport
+    local held = globals().__OkloTeleport
     if type(held) ~= "table" then
         held = {}
-        getgenv().__OkloTeleport = held
+        globals().__OkloTeleport = held
     end
     if held[id] then
         pcall(function()
@@ -1704,7 +1939,10 @@ task.spawn(pcall, function()
         end
         return fallback
     end
-    local players = game:GetService("Players")
+    local function shared()
+        local ok, env = pcall(getgenv)
+        return if ok and type(env) == "table" then env else _G
+    end
     local input = game:GetService("UserInputService")
     local id = nil
     pcall(function()
@@ -1814,13 +2052,13 @@ task.spawn(pcall, function()
             task.wait(pause)
             pause = 300
             if mine == nil then
-                mine = getgenv()[STOP]
+                mine = shared()[STOP]
                 if mine == nil and os.time() - started < 60 then
                     pause = 5
                     continue
                 end
             end
-            local alive = mine ~= nil and getgenv()[STOP] == mine
+            local alive = mine ~= nil and shared()[STOP] == mine
             send(base .. "s=" .. SCRIPT .. "&hb=1&i=" .. id .. "&sid=" .. sessionId .. "&sec=" .. math.max(0, os.time() - started) .. (if alive then "" else "&end=1"))
             if not alive then
                 break
@@ -1834,7 +2072,6 @@ end)()
 local HUB_SOURCE = nil
 
 local SIZES = {
-    ["booga-utilities"] = { Width = 879, Height = 605 },
     ["hitbox-expander"] = { Width = 700, Height = 460 },
     ["practical-basketball"] = { Width = 838, Height = 562 },
     ["saktk51"] = { Width = 860, Height = 540 },
@@ -1926,75 +2163,6 @@ local SAVED_REGISTRY = [=====[
                         "Items": [
                             "Visuals for features",
                             "players and court parts"
-                        ]
-                    }
-                ]
-            }
-        },
-        {
-            "Id": "booga-utilities",
-            "Name": "Booga Utilities",
-            "Category": "Games",
-            "Description": "Gold Farm, Auto Plant, Auto Harvest and more for Booga Booga",
-            "Registry": "__BoogaUtilitiesStop",
-            "HomePlace": 11729688377,
-            "Places": [
-                11729688377,
-                11879754496
-            ],
-            "Status": "live",
-            "Config": {
-                "Id": "booga-utilities",
-                "Name": "Booga Utilities",
-                "Folder": "oklo scripts/boogautilities",
-                "ScriptUrl": "https://raw.githubusercontent.com/okdude42/main-scripts/main/boogautilities/boogautils-core.lua",
-                "Registry": "__BoogaUtilitiesStop",
-                "Width": 879,
-                "Height": 605,
-                "GameName": "Booga Booga",
-                "HomePlace": 11729688377,
-                "Places": "11729688377,11879754496"
-            },
-            "Info": {
-                "Tagline": "Keyless, Gold Farm, Auto Plant, Auto Harvest and more",
-                "Groups": [
-                    {
-                        "Title": "Gold Farm",
-                        "Items": [
-                            "Start Path with Show Path",
-                            "Mine By Detection",
-                            "Gold Hit Aura",
-                            "Coin Press",
-                            "Move Gold To Chest",
-                            "Path Editor",
-                            "Halloween Gold"
-                        ]
-                    },
-                    {
-                        "Title": "Plant Farm",
-                        "Items": [
-                            "Auto Plant",
-                            "Auto Harvest",
-                            "Tween To Plant Box and Bush",
-                            "Custom Move Speed"
-                        ]
-                    },
-                    {
-                        "Title": "Materials",
-                        "Items": [
-                            "Farm Sunfruit",
-                            "Drop Materials"
-                        ]
-                    },
-                    {
-                        "Title": "Utility",
-                        "Items": [
-                            "Auto Open Chest",
-                            "Anti Stuck",
-                            "CPU Mode",
-                            "Lock Camera",
-                            "Auto Start Path",
-                            "Discord Webhook report"
                         ]
                     }
                 ]
@@ -2140,63 +2308,268 @@ local SAVED_REGISTRY = [=====[
 ]=====]
 
 
-local function fetch(url)
-    local ok, response = pcall(request, { Url = url, Method = "GET" })
-    if ok and type(response) == "table" and type(response.Body) == "string" and response.Body ~= "" and (tonumber(response.StatusCode) or 200) < 400 then
-        return response.Body
+local function senders()
+    local list, seen = {}, {}
+    for _, pick in { function() return request end, function() return http_request end, function() return syn.request end, function() return http.request end, function() return fluxus.request end } do
+        local ok, send = pcall(pick)
+        if ok and type(send) == "function" and not seen[send] then
+            seen[send] = true
+            table.insert(list, send)
+        end
     end
-    local got, body = pcall(game.HttpGet, game, url)
-    return if got and type(body) == "string" and body ~= "" then body else nil
+    return list
 end
 
-local function fetchCached(url, name)
-    local folder = "oklo scripts/cache"
-    local bodyPath, tagPath = folder .. "/" .. name, folder .. "/" .. name .. ".etag"
+local function absentMethod(problem)
+    return string.find(problem, "valid member", 1, true) ~= nil or string.find(problem, "nil value", 1, true) ~= nil or string.find(problem, "missing method", 1, true) ~= nil
+end
+
+local function viaGame(url)
+    local ok, body = pcall(function()
+        return game:HttpGet(url)
+    end)
+    if ok then
+        return body
+    end
+    local problem = tostring(body)
+    if absentMethod(problem) then
+        local again, other = pcall(function()
+            return game:HttpGetAsync(url)
+        end)
+        if again then
+            return other
+        end
+        problem = tostring(other)
+        if absentMethod(problem) then
+            return nil, nil, true
+        end
+    end
+    return nil, problem
+end
+
+local function once(url, headers)
+    local status, problem
+    local listed = senders()
+    for _, send in listed do
+        local ok, response = pcall(send, { Url = url, Method = "GET", Headers = headers })
+        if ok and type(response) == "table" then
+            local code = tonumber(response.StatusCode)
+            status = code or status
+            if code == 304 then
+                return nil, 304
+            end
+            if response.Success ~= false and (code or 200) < 400 and type(response.Body) == "string" and response.Body ~= "" then
+                local tag
+                for key, value in response.Headers or {} do
+                    if string.lower(tostring(key)) == "etag" then
+                        tag = tostring(value)
+                    end
+                end
+                return response.Body, code or 200, tag
+            end
+            if code and code >= 100 then
+                break
+            end
+        elseif not ok then
+            problem = tostring(response)
+        end
+    end
+    local body, failure, absent = viaGame(url)
+    if type(body) == "string" and body ~= "" then
+        return body, 200
+    end
+    problem = failure or problem
+    if not status and problem and string.find(problem, "429", 1, true) then
+        status = 429
+    end
+    if not status and absent and #listed == 0 then
+        return nil, "nofetch"
+    end
+    return nil, status
+end
+
+local function within(seconds, fn)
+    local finished, first, second, third = false, nil, nil, nil
+    task.spawn(function()
+        local ok, a, b, c = pcall(fn)
+        if ok then
+            first, second, third = a, b, c
+        end
+        finished = true
+    end)
+    local began = os.clock()
+    while not finished and os.clock() - began < seconds do
+        task.wait()
+    end
+    if not finished then
+        return nil, "timeout"
+    end
+    return first, second, third
+end
+
+local function sane(body)
+    return type(body) == "string" and #body >= 1000 and not string.find(body, "^%s*<")
+end
+
+local function download(url, headers, tries, seconds, check)
+    local status, bad
+    local pause = 1
+    for attempt = 1, tries do
+        local body, code, tag = within(seconds, function()
+            return once(url, headers)
+        end)
+        status = code
+        if code == 304 then
+            return nil, 304
+        end
+        if body then
+            if not check or check(body) then
+                return body, code, tag
+            end
+            bad = true
+        end
+        if code == 429 or code == 403 or code == "nofetch" then
+            break
+        end
+        if attempt < tries then
+            task.wait(pause)
+            pause *= 2
+        end
+    end
+    return nil, status, nil, bad
+end
+
+local function reasonOf(status, bad)
+    if status == 429 or status == 403 then
+        return "limit"
+    end
+    if bad then
+        return "bad"
+    end
+    if status == "timeout" then
+        return "slow"
+    end
+    if type(status) == "number" and status >= 500 then
+        return "server"
+    end
+    if status == "nofetch" then
+        return "nofetch"
+    end
+    return "limit"
+end
+
+local function downloadLines(what, reason)
+    local second
+    if reason == "nofetch" then
+        second = "Your executor cannot download files."
+    elseif reason == "bad" then
+        second = "The server sent a broken file, please try again later."
+    elseif reason == "slow" then
+        second = "The server took too long to answer, please try again."
+    elseif reason == "server" then
+        second = "The server has a problem right now, please try again later."
+    else
+        second = "GitHub has ratelimited you, please try again later or use a VPN."
+    end
+    return { "Could not download " .. what .. ".", second }
+end
+
+local function fetch(url)
+    local body = download(url, nil, 2, 15)
+    return body
+end
+
+local CACHE_FOLDER = "oklo scripts/cache"
+
+local function readCache(name)
+    local bodyPath, tagPath = CACHE_FOLDER .. "/" .. name, CACHE_FOLDER .. "/" .. name .. ".etag"
     local cached, tag
     pcall(function()
-        if isfile(bodyPath) and isfile(tagPath) then
-            cached, tag = readfile(bodyPath), readfile(tagPath)
+        if isfile(bodyPath) then
+            cached = readfile(bodyPath)
+            if isfile(tagPath) then
+                local etag, length = string.match(readfile(tagPath), "^([^\n]*)\n?(%d*)")
+                if length ~= "" and tonumber(length) ~= #cached then
+                    cached = nil
+                end
+                tag = etag
+            end
         end
     end)
-    if cached == "" then
-        cached = nil
+    if not sane(cached) then
+        return nil, nil
+    end
+    return cached, tag
+end
+
+local function writeCache(name, body, tag)
+    pcall(function()
+        for _, path in { "oklo scripts", CACHE_FOLDER } do
+            if not isfolder(path) then
+                makefolder(path)
+            end
+        end
+        writefile(CACHE_FOLDER .. "/" .. name, body)
+        writefile(CACHE_FOLDER .. "/" .. name .. ".etag", (tag or "") .. "\n" .. #body)
+    end)
+end
+
+local function dropCache(name)
+    pcall(function()
+        writefile(CACHE_FOLDER .. "/" .. name, "")
+        writefile(CACHE_FOLDER .. "/" .. name .. ".etag", "")
+    end)
+end
+
+local function fetchCached(url, name, fresh)
+    local cached, tag
+    if not fresh then
+        cached, tag = readCache(name)
     end
     local headers = {}
     if cached and tag and tag ~= "" then
         headers["If-None-Match"] = tag
     end
-    local ok, response = pcall(request, { Url = url, Method = "GET", Headers = headers })
-    if ok and type(response) == "table" then
-        local status = tonumber(response.StatusCode) or 200
-        if status == 304 and cached then
-            return cached, "same"
-        end
-        if status < 400 and type(response.Body) == "string" and response.Body ~= "" then
-            local fresh
-            for key, value in response.Headers or {} do
-                if string.lower(tostring(key)) == "etag" then
-                    fresh = tostring(value)
-                end
-            end
-            if fresh then
-                pcall(function()
-                    for _, path in { "oklo scripts", folder } do
-                        if not isfolder(path) then
-                            makefolder(path)
-                        end
-                    end
-                    writefile(bodyPath, response.Body)
-                    writefile(tagPath, fresh)
-                end)
-            end
-            return response.Body, "new"
+    local body, status, etag, bad = download(url, headers, 3, 20, sane)
+    if status == 304 and cached then
+        return cached, "same"
+    end
+    if body then
+        writeCache(name, body, etag)
+        return body, "new"
+    end
+    if cached then
+        return cached, "stale"
+    end
+    return nil, "failed", reasonOf(status, bad)
+end
+
+local function ready()
+    if not game:IsLoaded() then
+        local began = os.clock()
+        while not game:IsLoaded() and os.clock() - began < 60 do
+            task.wait(0.1)
         end
     end
-    local plain = fetch(url)
-    if plain then
-        return plain, "new"
+    local players = game:GetService("Players")
+    local began = os.clock()
+    while not players.LocalPlayer and os.clock() - began < 20 do
+        task.wait(0.1)
     end
-    return cached, "stale"
+    local me = players.LocalPlayer
+    if not me then
+        return false
+    end
+    pcall(function()
+        me:WaitForChild("PlayerGui", 20)
+    end)
+    return true
+end
+
+if not ready() then
+    warn("loader: Roblox is not ready, no player was found")
+    pcall(Intro.notice, { Lines = { "Roblox is not ready yet.", "Please wait a moment and run the script again." }, Buttons = { { Text = "Close", Primary = true } } })
+    return
 end
 
 local ORIGINAL = table.clone(CONFIG)
@@ -2236,7 +2609,7 @@ end
 
 local NAME = CONFIG.Name
 
-local SCALE = math.max(0.1, tonumber(getgenv().OkloUIScale) or 0.86)
+local SCALE = math.max(0.1, tonumber(globals().OkloUIScale) or 0.86)
 
 local colors = {}
 pcall(function()
@@ -2266,6 +2639,50 @@ local function style(card)
     return card
 end
 
+local function tell(lines, failed)
+    if failed ~= false then
+        warn(NAME .. " loader: " .. table.concat(lines, " "))
+    end
+    local shown = pcall(function()
+        Intro.notice(style({ Lines = lines, Buttons = { { Text = "Close", Primary = true } } }))
+    end)
+    if not shown then
+        pcall(Intro.notice, { Lines = lines, Buttons = { { Text = "Close", Primary = true } } })
+    end
+end
+
+local function limited()
+    local env = globals()
+    if env.__OkloLimitedShown or CONFIG.FromTeleport == true then
+        return
+    end
+    local lines = {}
+    for _, name in MISSING do
+        if name == "writefile" or name == "readfile" or name == "makefolder" then
+            table.insert(lines, "Your settings cannot be saved on this executor.")
+            break
+        end
+    end
+    if type(queue_on_teleport) ~= "function" then
+        table.insert(lines, "Auto reload after a teleport is off.")
+    end
+    if type(setclipboard) ~= "function" then
+        table.insert(lines, "Copy to clipboard is off.")
+    end
+    local drawing = pcall(function()
+        Drawing.new("Square"):Remove()
+    end)
+    if not drawing then
+        table.insert(lines, "ESP and other drawings are off.")
+    end
+    if #lines == 0 then
+        return
+    end
+    env.__OkloLimitedShown = true
+    table.insert(lines, 1, "Some features are off on this executor:")
+    tell(lines, false)
+end
+
 local API = {
     teleport = function(enabled)
         return Teleport(ORIGINAL, LOADER_URL, { GameId = CONFIG.GameId, Places = CONFIG.Places }, enabled)
@@ -2278,7 +2695,7 @@ local API = {
 }
 
 local function fasterLoader()
-    local env = getgenv()
+    local env = globals()
     env.__OkloFastLoad = nil
     if CONFIG.FromTeleport == true then
         return true
@@ -2305,14 +2722,34 @@ local function unsupported(reason, compileFailure)
     return style(Support(CONFIG.Discord, reason, compileFailure))
 end
 
+local BUSY = "__OkloLoading_" .. tostring(CONFIG.Id or CONFIG.Name)
+
+local function claim()
+    local env = globals()
+    local now = os.time()
+    local held = env[BUSY]
+    if type(held) == "number" and now - held < 90 then
+        return false
+    end
+    env[BUSY] = now
+    return true
+end
+
+local function release()
+    pcall(function()
+        globals()[BUSY] = nil
+    end)
+end
+
 local function launch()
     local chunk
     local loadState, started = nil, false
     local loadInner
+    local outcome
 
     local function load()
         if loadState ~= nil then
-            return
+            return outcome
         end
         loadState = "running"
         local ok, result = xpcall(function()
@@ -2323,7 +2760,14 @@ local function launch()
         loadState = "done"
         if not ok then
             warn(NAME .. " loader: download failed: " .. tostring(result))
-            return nil
+            result = style({
+                Lines = { "Could not load the script.", "Something went wrong while downloading it, please try again." },
+                Buttons = { { Text = "Close", Primary = true } },
+            })
+        end
+        outcome = result
+        if not chunk then
+            release()
         end
         return result
     end
@@ -2334,11 +2778,11 @@ local function launch()
             lib, libState = fetchCached(CONFIG.UiUrl, "OkloUI.luau")
             libDone = true
         end)
-        local source, sourceState
+        local source, sourceState, reason
         if CONFIG.Hub and HUB_SOURCE then
             source = HUB_SOURCE
         else
-            source, sourceState = fetchCached(CONFIG.ScriptUrl, tostring(CONFIG.Id) .. "-core.lua")
+            source, sourceState, reason = fetchCached(CONFIG.ScriptUrl, tostring(CONFIG.Id) .. "-core.lua")
         end
         while not libDone do
             task.wait()
@@ -2348,18 +2792,30 @@ local function launch()
         end
         if not source then
             return style({
-                Lines = { "Could not download the script.", "GitHub has ratelimited you, please try again later or use a VPN." },
+                Lines = downloadLines("the script", reason),
                 Buttons = { { Text = "Close", Primary = true } },
             })
         end
         local compileError
         chunk, compileError = loadstring(source, NAME)
+        if not chunk and sourceState ~= "new" and not (CONFIG.Hub and HUB_SOURCE) then
+            dropCache(tostring(CONFIG.Id) .. "-core.lua")
+            local again, _, againReason = fetchCached(CONFIG.ScriptUrl, tostring(CONFIG.Id) .. "-core.lua", true)
+            if not again then
+                return style({
+                    Lines = downloadLines("the script", againReason),
+                    Buttons = { { Text = "Close", Primary = true } },
+                })
+            end
+            chunk, compileError = loadstring(again, NAME)
+        end
         if not chunk then
             return unsupported("could not compile: " .. tostring(compileError), true)
         end
         if lib then
-            getgenv().__OkloUiPrefetch = lib
+            globals().__OkloUiPrefetch = lib
         end
+        return
     end
 
     local function start()
@@ -2369,6 +2825,7 @@ local function launch()
         if not chunk then
             if loadState == "done" then
                 started = true
+                release()
                 warn(NAME .. " loader: the script could not be loaded, nothing to start")
             end
             return
@@ -2377,12 +2834,14 @@ local function launch()
         pcall(Migrate)
         pcall(Counter, CONFIG.Id, CONFIG.Registry)
         local ok, failure = xpcall(chunk, debug.traceback, API)
-        getgenv().__OkloUiPrefetch = nil
+        globals().__OkloUiPrefetch = nil
+        release()
         if ok then
+            task.delay(1.5, limited)
             return
         end
         if string.find(tostring(failure), "could not download", 1, true) then
-            warn(NAME .. " loader: " .. tostring(failure))
+            tell(downloadLines("the interface", "limit"))
             return
         end
         local card = unsupported(failure, false)
@@ -2391,12 +2850,15 @@ local function launch()
         end
     end
 
-    local running = type(getgenv()[CONFIG.Registry]) == "function"
+    local running = type(globals()[CONFIG.Registry]) == "function"
     local faster = fasterLoader() or running
     local played, problem = pcall(Intro.play, style({ Run = load, Done = start, Fast = faster }))
     if not played then
         warn(NAME .. " loader: the intro could not play, starting without it: " .. tostring(problem))
-        load()
+        local result = load()
+        if not chunk and type(result) == "table" then
+            pcall(Intro.notice, result)
+        end
         start()
         return
     end
@@ -2413,12 +2875,19 @@ local function launch()
             load()
         end
         local spent = 0
-        while loadState ~= "done" and spent < 30 do
+        while loadState ~= "done" and spent < 60 do
             spent += task.wait(0.25)
+        end
+        if not chunk then
+            if type(outcome) == "table" then
+                pcall(Intro.notice, outcome)
+            else
+                tell({ "Could not load the script.", "Please try again in a moment." })
+            end
         end
         start()
         local ok = pcall(function()
-            getgenv().__OkloReveal = true
+            globals().__OkloReveal = true
         end)
         if not ok then
             warn(NAME .. " loader: could not reveal the window")
@@ -2481,11 +2950,18 @@ local function showWrongGame()
 end
 
 pcall(function()
-    getgenv().__OkloNotice = Intro.notice
+    globals().__OkloNotice = Intro.notice
 end)
 
 if CONFIG.HomePlace and wrongGame() then
     showWrongGame()
+    return
+end
+
+if not claim() then
+    if CONFIG.FromTeleport ~= true then
+        tell({ NAME .. " is already loading.", "Please wait a moment." }, false)
+    end
     return
 end
 

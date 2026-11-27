@@ -1692,6 +1692,9 @@ return Context
 end
 modules["debug"] = function(...)
 
+local import: (string) -> any = ...
+local genv: typeof(require("./env")) = import("env")
+
 local Debug = {}
 
 local INTERVAL = 3
@@ -1709,7 +1712,7 @@ function Debug.on(): boolean
     local now = os.clock()
     if now - onAt >= ON_SECONDS then
         onAt = now
-        onValue = getgenv().SAKTK51Debug == true
+        onValue = genv().SAKTK51Debug == true
     end
     return onValue
 end
@@ -2059,6 +2062,15 @@ function Endless.stop()
 end
 
 return Endless
+end
+modules["env"] = function(...)
+
+local function genv(): any
+    local ok, env = pcall(getgenv)
+    return if ok and type(env) == "table" then env else _G
+end
+
+return genv
 end
 modules["environment"] = function(...)
 
@@ -2607,8 +2619,8 @@ local function update(canvas: any, camera: any, entry: Map, settings: Map, origi
             end
             canvas.label(point, settings.ESPTextSize, settings.ColorText, entry.LabelText, settings.ColorBackground, backgroundAlpha)
             if entry.Shielded then
-                local lift = settings.ESPTextSize + 12
-                canvas.glowLabel(point - Vector2.new(0, lift - 2), settings.ESPTextSize, "(FORCEFIELD)", FORCEFIELD_FILL, FORCEFIELD_LIGHT, FORCEFIELD_WHITE, os.clock())
+                local above = settings.ESPTextSize + 12
+                canvas.glowLabel(point - Vector2.new(0, above - 2), settings.ESPTextSize, "(FORCEFIELD)", FORCEFIELD_FILL, FORCEFIELD_LIGHT, FORCEFIELD_WHITE, os.clock())
             end
         end
     end
@@ -5117,6 +5129,7 @@ end
 modules["main"] = function(...)
 
 local import: (string) -> any = ...
+local genv: typeof(require("./env")) = import("env")
 local AimParts: typeof(require("./aimparts")) = import("aimparts")
 local ClientEffects: typeof(require("./clienteffects")) = import("clienteffects")
 local Changelog: typeof(require("./changelog")) = import("changelog")
@@ -5147,7 +5160,7 @@ local PATCH_SECONDS = 1.0
 type Map = { [string]: any }
 
 local function stopPrevious()
-    local previous = getgenv()[REGISTRY]
+    local previous = genv()[REGISTRY]
     if type(previous) == "function" then
         pcall(previous)
     end
@@ -5166,7 +5179,7 @@ return function(OkloUI: any, reload: () -> (), Loader: any): Map?
             return
         end
         Context.Running = false
-        getgenv()[REGISTRY] = nil
+        genv()[REGISTRY] = nil
         for _, link in connections do
             pcall(function()
                 link:Disconnect()
@@ -5189,7 +5202,7 @@ return function(OkloUI: any, reload: () -> (), Loader: any): Map?
         pcall(KillAll.stop)
         pcall(Huds.closeAll)
         Reroll.stop("")
-        local hook = getgenv()[HUB_HOOK]
+        local hook = genv()[HUB_HOOK]
         if type(hook) == "function" then
             pcall(hook, "SAKTK51")
         end
@@ -5298,7 +5311,7 @@ return function(OkloUI: any, reload: () -> (), Loader: any): Map?
         end
     end)
     Warning.show(ui)
-    getgenv()[REGISTRY] = function()
+    genv()[REGISTRY] = function()
         ui:unload()
     end
 
@@ -6532,6 +6545,7 @@ end
 modules["protection"] = function(...)
 
 local import: (string) -> any = ...
+local genv: typeof(require("./env")) = import("env")
 local Context: typeof(require("./context")) = import("context")
 local Modes: typeof(require("./modes")) = import("modes")
 local Reroll: typeof(require("./reroll")) = import("reroll")
@@ -6566,10 +6580,10 @@ end
 local blockedRemotes: { [string]: boolean } = {}
 
 local function setBlocked(name: string, blocked: boolean)
-    if blocked == (blockedRemotes[name] == true) then
+    if blockedRemotes[name] == blocked then
         return
     end
-    local getconnections = (getgenv() :: any).getconnections
+    local getconnections = (genv() :: any).getconnections
     local remotes = Context.ReplicatedStorage:FindFirstChild("Character Remotes")
     local event = remotes and remotes:FindFirstChild(name)
     if type(getconnections) ~= "function" or not event or not event:IsA("RemoteEvent") then
@@ -6599,7 +6613,7 @@ local function hookBossDamage()
     if bossHooked then
         return
     end
-    local env = getgenv() :: any
+    local env = genv() :: any
     local shared = env[HOOK_KEY]
     if type(shared) == "table" then
         bossHooked = true
@@ -6641,7 +6655,7 @@ end
 local immune = false
 
 local function switchConnections(signal: any, enable: boolean)
-    local getconnections = (getgenv() :: any).getconnections
+    local getconnections = (genv() :: any).getconnections
     if type(getconnections) ~= "function" then
         return
     end
@@ -8292,14 +8306,45 @@ local UI_URL = "https://raw.githubusercontent.com/okdude42/main-scripts/main/okl
 local Loader = (...) or { teleport = function() end }
 
 local function fetch(url)
-    local ok, response = pcall(request, { Url = url, Method = "GET" })
-    if ok and type(response) == "table" and type(response.Body) == "string" and response.Body ~= "" and (tonumber(response.StatusCode) or 200) < 400 then
-        return response.Body
+    for attempt = 1, 3 do
+        local stop = false
+        for _, pick in { function() return request end, function() return http_request end, function() return syn.request end, function() return http.request end, function() return fluxus.request end } do
+            local picked, send = pcall(pick)
+            if picked and type(send) == "function" then
+                local ok, response = pcall(send, { Url = url, Method = "GET" })
+                if ok and type(response) == "table" then
+                    local code = tonumber(response.StatusCode)
+                    if response.Success ~= false and type(response.Body) == "string" and response.Body ~= "" and (code or 200) < 400 then
+                        return response.Body
+                    end
+                    if code == 429 or code == 403 then
+                        stop = true
+                    end
+                    if code and code >= 100 then
+                        break
+                    end
+                end
+            end
+        end
+        local got, body = pcall(function()
+            return game:HttpGet(url)
+        end)
+        if not got and (string.find(tostring(body), "valid member", 1, true) or string.find(tostring(body), "nil value", 1, true)) then
+            got, body = pcall(function()
+                return game:HttpGetAsync(url)
+            end)
+        end
+        if got and type(body) == "string" and body ~= "" then
+            return body
+        end
+        if stop then
+            return nil
+        end
+        if attempt < 3 then
+            task.wait(attempt)
+        end
     end
-    local got, body = pcall(function()
-        return game:HttpGet(url)
-    end)
-    return if got and type(body) == "string" and body ~= "" then body else nil
+    return nil
 end
 
 local function globals()

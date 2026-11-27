@@ -93,6 +93,15 @@ end
 
 return Color
 end
+modules["core/env"] = function(...)
+
+local function globals(): any
+    local ok, env = pcall(getgenv)
+    return if ok and type(env) == "table" then env else _G
+end
+
+return globals
+end
 modules["core/storage"] = function(...)
 
 local Storage = {}
@@ -614,6 +623,699 @@ end
 
 return Chat
 end
+modules["input/gamepad"] = function(...)
+
+local import: (string) -> any = ...
+local Hits: typeof(require("../ui/hits")) = import("ui/hits")
+local Painter: typeof(require("../ui/painter")) = import("ui/painter")
+local Util: typeof(require("../core/util")) = import("core/util")
+local WindowBlock: typeof(require("./window")) = import("input/window")
+
+local Gamepad = {}
+
+type App = { [string]: any }
+
+local ACTION = "OkloUIGamepad"
+local DEAD = 0.24
+local ENGAGE = 0.5
+local CURSOR_SPEED = 1000
+local SCROLL_SPEED = 9
+local REPEAT_DELAY = 0.34
+local REPEAT_EVERY = 0.085
+local MOUSE_SLACK = 3
+local SEEK_TIME = 0.5
+local SEEK_SPEED = 7
+
+local BUTTONS = {
+    "ButtonA", "ButtonB", "ButtonX", "ButtonY", "ButtonL1", "ButtonR1", "ButtonL2", "ButtonR2", "ButtonL3", "ButtonR3",
+    "DPadUp", "DPadDown", "DPadLeft", "DPadRight", "ButtonSelect",
+}
+
+local XBOX: { [string]: string } = {
+    ButtonA = "A", ButtonB = "B", ButtonX = "X", ButtonY = "Y", ButtonL1 = "LB", ButtonR1 = "RB", ButtonL2 = "LT", ButtonR2 = "RT",
+    ButtonL3 = "LS", ButtonR3 = "RS", DPadUp = "D-Pad Up", DPadDown = "D-Pad Down", DPadLeft = "D-Pad Left", DPadRight = "D-Pad Right",
+    ButtonSelect = "View", ButtonStart = "Menu",
+}
+
+local PLAYSTATION: { [string]: string } = {
+    ButtonA = "Cross", ButtonB = "Circle", ButtonX = "Square", ButtonY = "Triangle", ButtonL1 = "L1", ButtonR1 = "R1", ButtonL2 = "L2", ButtonR2 = "R2",
+    ButtonL3 = "L3", ButtonR3 = "R3", DPadUp = "D-Pad Up", DPadDown = "D-Pad Down", DPadLeft = "D-Pad Left", DPadRight = "D-Pad Right",
+    ButtonSelect = "Share", ButtonStart = "Options",
+}
+
+local XBOX_SHORT: { [string]: string } = {
+    ButtonA = "pad a", ButtonB = "pad b", ButtonX = "pad x", ButtonY = "pad y", ButtonL1 = "lb", ButtonR1 = "rb", ButtonL2 = "lt", ButtonR2 = "rt",
+    ButtonL3 = "ls", ButtonR3 = "rs", DPadUp = "d-up", DPadDown = "d-down", DPadLeft = "d-left", DPadRight = "d-right",
+    ButtonSelect = "view", ButtonStart = "menu",
+}
+
+local PLAYSTATION_SHORT: { [string]: string } = {
+    ButtonA = "cross", ButtonB = "circle", ButtonX = "square", ButtonY = "triangl", ButtonL1 = "l1", ButtonR1 = "r1", ButtonL2 = "l2", ButtonR2 = "r2",
+    ButtonL3 = "l3", ButtonR3 = "r3", DPadUp = "d-up", DPadDown = "d-down", DPadLeft = "d-left", DPadRight = "d-right",
+    ButtonSelect = "share", ButtonStart = "options",
+}
+
+local DIRECTIONS: { [string]: Vector2 } = {
+    DPadUp = Vector2.new(0, -1), DPadDown = Vector2.new(0, 1), DPadLeft = Vector2.new(-1, 0), DPadRight = Vector2.new(1, 0),
+}
+
+local SKIP_KEYS: { [string]: boolean } = { ["window:drag"] = true, ["window:resize"] = true }
+
+local userInput: any = nil
+local function service(): any
+    if not userInput then
+        userInput = game:GetService("UserInputService")
+    end
+    return userInput
+end
+
+local padTypes: { [any]: boolean } = {}
+for index = 1, 8 do
+    local ok, kind = pcall(function(): any
+        return (Enum.UserInputType :: any)["Gamepad" .. index]
+    end)
+    if ok and kind then
+        padTypes[kind] = true
+    end
+end
+
+local playstation: boolean? = nil
+
+local function isPlaystation(): boolean
+    if playstation == nil then
+        local ok, text = pcall(function(): any
+            return service():GetStringForKeyCode(Enum.KeyCode.ButtonA)
+        end)
+        playstation = ok and type(text) == "string" and string.find(text, "Cross", 1, true) ~= nil
+    end
+    return playstation == true
+end
+
+function Gamepad.isPad(name: any): boolean
+    return type(name) == "string" and XBOX[name] ~= nil
+end
+
+function Gamepad.name(name: string): string?
+    return (if isPlaystation() then PLAYSTATION else XBOX)[name]
+end
+
+function Gamepad.short(name: string): string?
+    return (if isPlaystation() then PLAYSTATION_SHORT else XBOX_SHORT)[name]
+end
+
+local function enabled(): boolean
+    local ok, on = pcall(function(): any
+        return service().GamepadEnabled
+    end)
+    return ok and on == true
+end
+
+function Gamepad.addButtons(keys: { [string]: boolean? })
+    if not enabled() then
+        return
+    end
+    pcall(function()
+        local input = service()
+        for _, kind in input:GetConnectedGamepads() do
+            for _, name in BUTTONS do
+                if not keys[name] and input:IsGamepadButtonDown(kind, (Enum.KeyCode :: any)[name]) then
+                    keys[name] = true
+                end
+            end
+        end
+    end)
+end
+
+local function isDown(pad: App, name: string): boolean
+    local device = pad.Device
+    if not device then
+        return false
+    end
+    local ok, down = pcall(function(): any
+        return service():IsGamepadButtonDown(device, (Enum.KeyCode :: any)[name])
+    end)
+    return ok and down == true
+end
+
+local function targetable(app: App, region: any): boolean
+    if region.shield or SKIP_KEYS[tostring(region.key)] then
+        return false
+    end
+    if not (region.click or region.nudge or region.anchor or region.rightClick) then
+        return false
+    end
+    local size: Vector2 = region.size
+    if size.X < 6 or size.Y < 6 then
+        return false
+    end
+    local box: Vector2 = app.WindowSize or Vector2.new(0, 0)
+    return size.X * size.Y <= math.max(box.X * box.Y * 0.4, 1)
+end
+
+local function covers(app: App, region: any): boolean
+    if not (region.shield or region.click) or SKIP_KEYS[tostring(region.key)] then
+        return false
+    end
+    local box: Vector2 = app.WindowSize or Vector2.new(0, 0)
+    local size: Vector2 = region.size
+    return size.X * size.Y >= math.max(box.X * box.Y * 0.9, 1)
+end
+
+local function layer(app: App): number
+    local list = Hits.list()
+    for index = #list, 1, -1 do
+        if covers(app, list[index]) then
+            return index
+        end
+    end
+    return 0
+end
+
+local function regions(app: App): { any }
+    local list = Hits.list()
+    local start = layer(app)
+    if start == 0 then
+        return list
+    end
+    return table.move(list, start + 1, #list, 1, {})
+end
+
+local function focused(app: App, point: Vector2): any?
+    local list = Hits.list()
+    for index = #list, 1, -1 do
+        local region = list[index]
+        if Util.contains(point, region.position, region.size) then
+            if region.shield or covers(app, region) then
+                return nil
+            end
+            if targetable(app, region) then
+                return region
+            end
+        end
+    end
+    return nil
+end
+
+local function centerOf(region: any): Vector2
+    return region.anchor or (region.position + region.size / 2)
+end
+
+local function nearest(app: App, point: Vector2): any?
+    local best, bestDistance = nil, math.huge
+    for _, region in regions(app) do
+        if targetable(app, region) and region.click and not string.find(tostring(region.key), "search", 1, true) then
+            local distance = (centerOf(region) - point).Magnitude
+            if distance < bestDistance then
+                best, bestDistance = region, distance
+            end
+        end
+    end
+    return best
+end
+
+local function snap(app: App, pad: App, direction: Vector2, strict: boolean?): boolean
+    local cursor: Vector2 = pad.Cursor
+    local current = focused(app, cursor)
+    local group = string.match(tostring(if current then current.key else pad.Focus), "^[^:]+")
+    local best, bestScore = nil, math.huge
+    for _, region in regions(app) do
+        if region ~= current and targetable(app, region) and not Util.contains(cursor, region.position, region.size) then
+            local offset = centerOf(region) - cursor
+            local along = offset.X * direction.X + offset.Y * direction.Y
+            if along > 2 then
+                local position: Vector2, size: Vector2 = region.position, region.size
+                local nearX = math.clamp(cursor.X, position.X, position.X + size.X) - cursor.X
+                local nearY = math.clamp(cursor.Y, position.Y, position.Y + size.Y) - cursor.Y
+                local reach = math.max(nearX * direction.X + nearY * direction.Y, 0)
+                local side = if direction.X ~= 0 then math.abs(nearY) else math.abs(nearX)
+                local box: Vector2 = app.WindowSize or Vector2.new(0, 0)
+                local fair = not strict
+                if not fair then
+                    if direction.X ~= 0 then
+                        fair = side <= box.Y * 0.2
+                    else
+                        fair = side <= box.X * 0.12 or (group ~= nil and string.match(tostring(region.key), "^[^:]+") == group)
+                    end
+                end
+                local score = reach + side * (if direction.X ~= 0 then 2.5 else 0.5) + along * 0.1
+                if fair and score < bestScore then
+                    best, bestScore = region, score
+                end
+            end
+        end
+    end
+    if best then
+        pad.Cursor = centerOf(best)
+        pad.Focus = best.key
+        return true
+    end
+    return false
+end
+
+local function place(app: App, pad: App): boolean
+    local low, high = nil, nil
+    for _, region in regions(app) do
+        if targetable(app, region) and region.click then
+            local position: Vector2, size: Vector2 = region.position, region.size
+            low = if low then Vector2.new(math.min(low.X, position.X), math.min(low.Y, position.Y)) else position
+            high = if high then Vector2.new(math.max(high.X, position.X + size.X), math.max(high.Y, position.Y + size.Y)) else position + size
+        end
+    end
+    if not low or not high then
+        return false
+    end
+    local first = nearest(app, (low + high) / 2)
+    if first then
+        pad.Cursor = centerOf(first)
+        pad.Focus = first.key
+        return true
+    end
+    return false
+end
+
+local function follow(app: App, pad: App, now: number)
+    local list = Hits.list()
+    local start = layer(app)
+    local top = if start > 0 then list[start].key else false
+    if top ~= pad.Top then
+        local stack = pad.Stack
+        local found: number? = nil
+        for index = #stack, 1, -1 do
+            if stack[index].Top == top then
+                found = index
+                break
+            end
+        end
+        if found then
+            pad.Focus = stack[found].Focus
+            for index = #stack, found, -1 do
+                table.remove(stack, index)
+            end
+            pad.PlaceUntil = nil
+        else
+            table.insert(stack, { Top = pad.Top, Focus = pad.Focus })
+            pad.Focus = nil
+            pad.PlaceUntil = now + 1
+        end
+        pad.Top = top
+    end
+    if pad.Focus == nil and pad.PlaceUntil then
+        if place(app, pad) or now >= pad.PlaceUntil then
+            pad.PlaceUntil = nil
+        end
+    end
+    local key = pad.Focus
+    if key == nil or pad.Confirm then
+        return
+    end
+    for _, region in regions(app) do
+        if region.key == key then
+            pad.Cursor = centerOf(region)
+            return
+        end
+    end
+    pad.Focus = nil
+end
+
+local function adjust(region: any, direction: number): boolean
+    if region.nudge then
+        pcall(region.nudge, direction)
+        return true
+    end
+    return false
+end
+
+local function clampCursor(app: App, point: Vector2): Vector2
+    local viewport: Vector2 = app.Viewport or Vector2.new(0, 0)
+    if viewport.X <= 0 then
+        return point
+    end
+    return Vector2.new(math.clamp(point.X, 0, viewport.X), math.clamp(point.Y, 0, viewport.Y))
+end
+
+local function move(app: App, pad: App, name: string, now: number)
+    local direction = DIRECTIONS[name]
+    if pad.Confirm then
+        pad.Focus = nil
+        pad.Cursor = clampCursor(app, pad.Cursor + direction * 6 * math.max(app.Unit or 1, 0.5))
+        return
+    end
+    local region = focused(app, pad.Cursor)
+    if region and direction.Y == 0 and region.click == nil and adjust(region, direction.X) then
+        return
+    end
+    pad.Seek = nil
+    if not snap(app, pad, direction, true) and direction.X == 0 then
+        pad.Seek = { Direction = direction, Until = now + SEEK_TIME }
+    end
+end
+
+local function seek(app: App, pad: App, now: number, dt: number)
+    local wanted = pad.Seek
+    if not wanted then
+        return
+    end
+    if snap(app, pad, wanted.Direction, true) then
+        pad.Seek = nil
+        return
+    end
+    if now >= wanted.Until then
+        pad.Seek = nil
+        snap(app, pad, wanted.Direction)
+        return
+    end
+    Hits.wheel(pad.Cursor, -wanted.Direction.Y * SEEK_SPEED * dt)
+end
+
+local function tabList(app: App): ({ string }, string?)
+    if app.SettingsOpen then
+        local names = if type(app.settingsTabs) == "function" then app:settingsTabs() else {}
+        local set = app.Set
+        return names, if set then (set.Next or set.Page) else nil
+    end
+    local names: { string } = {}
+    local items = app.ShellItems
+    if type(items) == "table" and #items > 0 then
+        for _, item in items do
+            for _, name in item.Tabs do
+                table.insert(names, name)
+            end
+        end
+    else
+        for _, tab in app.Tabs do
+            if tab.group ~= "Settings" then
+                table.insert(names, tab.name)
+            end
+        end
+    end
+    return names, app.State.NextTab or app.State.CurrentTab
+end
+
+local function cycle(app: App, step: number)
+    if app.Popup.Name ~= "None" then
+        return
+    end
+    local names, current = tabList(app)
+    if #names == 0 then
+        return
+    end
+    local at = (current and table.find(names, current)) or 1
+    local name = names[(at - 1 + step) % #names + 1]
+    app.OpenDropdown = nil
+    if app.SettingsOpen then
+        app:openSettings(name)
+    else
+        app:switchTab(name)
+    end
+end
+
+local function back(app: App)
+    if app.Focus ~= nil then
+        app.Focus = nil
+        app.CaptureHandler = nil
+        return
+    end
+    if app.OpenDropdown ~= nil then
+        app.OpenDropdown = nil
+        return
+    end
+    if app.Popup.Name ~= "None" then
+        local definition = app.PopupDefs and app.PopupDefs[app.Popup.Name]
+        if not (definition and definition.locked) then
+            app:closePopup()
+        end
+        return
+    end
+    if app.SettingsOpen then
+        app:closeSettings()
+        return
+    end
+    app.State.Visible = false
+    app.LastToggle = os.clock()
+    app.Focus = nil
+    Hits.cancel()
+    WindowBlock.setBlocked(false)
+end
+
+local function press(app: App, pad: App, name: string, now: number)
+    if app:isCapturing() then
+        return
+    end
+    if name == "ButtonB" then
+        back(app)
+    elseif name == "ButtonY" then
+        Hits.rightClick(pad.Cursor)
+    elseif name == "ButtonL1" then
+        cycle(app, -1)
+    elseif name == "ButtonR1" then
+        cycle(app, 1)
+    elseif name == "ButtonL2" then
+        Hits.wheel(pad.Cursor, 5)
+    elseif name == "ButtonR2" then
+        Hits.wheel(pad.Cursor, -5)
+    elseif name == "ButtonX" then
+        local region = focused(app, pad.Cursor)
+        if region and region.anchor and region.click == nil then
+            pad.Cursor = region.anchor
+        end
+    elseif DIRECTIONS[name] then
+        move(app, pad, name, now)
+        pad.Repeat = { Name = name, Next = now + REPEAT_DELAY }
+    end
+end
+
+local function bind(app: App, state: boolean)
+    local pad = app.Pad
+    if pad.Sinking == state then
+        return
+    end
+    pad.Sinking = state
+    local action = ACTION .. tostring(app.Options and app.Options.Id or "")
+    pcall(function()
+        local actions = game:GetService("ContextActionService")
+        if state then
+            actions:BindActionAtPriority(action, function(): any
+                return Enum.ContextActionResult.Sink
+            end, false, Enum.ContextActionPriority.High.Value + 100,
+                Enum.KeyCode.ButtonA, Enum.KeyCode.ButtonB, Enum.KeyCode.ButtonX, Enum.KeyCode.ButtonY,
+                Enum.KeyCode.ButtonL1, Enum.KeyCode.ButtonR1, Enum.KeyCode.ButtonL2, Enum.KeyCode.ButtonR2,
+                Enum.KeyCode.ButtonL3, Enum.KeyCode.ButtonR3, Enum.KeyCode.DPadUp, Enum.KeyCode.DPadDown,
+                Enum.KeyCode.DPadLeft, Enum.KeyCode.DPadRight, Enum.KeyCode.Thumbstick1, Enum.KeyCode.Thumbstick2)
+        else
+            actions:UnbindAction(action)
+        end
+    end)
+end
+
+function Gamepad.start(app: App): () -> ()
+    local pad: App = {
+        Engaged = false,
+        Live = false,
+        Cursor = Vector2.new(0, 0),
+        Sticks = {},
+        Queue = {},
+        Device = nil,
+        Confirm = false,
+        Placed = false,
+        Sinking = false,
+        Repeat = nil,
+        Top = false,
+        Stack = {},
+    }
+    app.Pad = pad
+    local links: { any } = {}
+    pcall(function()
+        local input = service()
+        table.insert(links, input.InputBegan:Connect(function(object: any)
+            local kind = object.UserInputType
+            if padTypes[kind] then
+                local name = object.KeyCode.Name
+                if XBOX[name] then
+                    pad.Engaged = true
+                    pad.Device = kind
+                    if #pad.Queue < 16 then
+                        table.insert(pad.Queue, name)
+                    end
+                end
+            elseif kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.MouseButton2 or kind == Enum.UserInputType.Touch then
+                pad.Engaged = false
+            end
+        end))
+        table.insert(links, input.InputChanged:Connect(function(object: any)
+            local kind = object.UserInputType
+            if padTypes[kind] then
+                local code = object.KeyCode
+                if code == Enum.KeyCode.Thumbstick1 or code == Enum.KeyCode.Thumbstick2 then
+                    local position = object.Position
+                    local stick = Vector2.new(position.X, position.Y)
+                    pad.Sticks[code.Name] = stick
+                    if stick.Magnitude >= ENGAGE then
+                        pad.Engaged = true
+                        pad.Device = kind
+                    end
+                end
+            elseif kind == Enum.UserInputType.MouseMovement then
+                local delta = object.Delta
+                if delta and math.abs(delta.X) + math.abs(delta.Y) > MOUSE_SLACK then
+                    pad.Engaged = false
+                end
+            end
+        end))
+        table.insert(links, input.InputEnded:Connect(function(object: any)
+            if padTypes[object.UserInputType] then
+                local code = object.KeyCode
+                if code == Enum.KeyCode.Thumbstick1 or code == Enum.KeyCode.Thumbstick2 then
+                    pad.Sticks[code.Name] = Vector2.new(0, 0)
+                end
+            end
+        end))
+        table.insert(links, input.GamepadDisconnected:Connect(function(kind: any)
+            if kind == pad.Device then
+                pad.Engaged = false
+                pad.Sticks = {}
+            end
+            playstation = nil
+        end))
+        table.insert(links, input.GamepadConnected:Connect(function()
+            playstation = nil
+        end))
+    end)
+    return function()
+        for _, link in links do
+            pcall(function()
+                link:Disconnect()
+            end)
+        end
+        bind(app, false)
+        pad.Live = false
+    end
+end
+
+function Gamepad.confirm(app: App): boolean
+    local pad = app.Pad
+    return pad ~= nil and pad.Live and pad.Confirm
+end
+
+function Gamepad.live(app: App): boolean
+    local pad = app.Pad
+    return pad ~= nil and pad.Live == true
+end
+
+function Gamepad.step(app: App, now: number, dt: number)
+    local pad = app.Pad
+    if not pad then
+        return
+    end
+    local state = app.State
+    local live = pad.Engaged and state.Visible == true and not app.Suspended and app.Boot == nil and app.PreloadWait == nil
+        and app.Farewell == nil and app.Welcome == nil and app.Unfocused ~= true
+    if not live then
+        pad.Live = false
+        pad.Placed = false
+        pad.Confirm = false
+        pad.Repeat = nil
+        pad.Focus = nil
+        pad.Seek = nil
+        pad.Top = false
+        pad.Stack = {}
+        pad.PlaceUntil = nil
+        table.clear(pad.Queue)
+        bind(app, false)
+        return
+    end
+    pad.Live = true
+    bind(app, true)
+    if not pad.Placed then
+        pad.Placed = true
+        local middle = (app.WindowPos or Vector2.new(0, 0)) + (app.WindowSize or Vector2.new(0, 0)) / 2
+        local first = nearest(app, middle)
+        pad.Cursor = if first then centerOf(first) else middle
+        pad.Focus = if first then first.key else nil
+    end
+    follow(app, pad, now)
+    local queue = pad.Queue
+    pad.Queue = {}
+    for _, name in queue do
+        press(app, pad, name, now)
+    end
+    local held = pad.Repeat
+    if held then
+        if not isDown(pad, held.Name) then
+            pad.Repeat = nil
+        elseif now >= held.Next then
+            held.Next = now + REPEAT_EVERY
+            if not app:isCapturing() then
+                move(app, pad, held.Name, now)
+            end
+        end
+    end
+    local stick: Vector2 = pad.Sticks.Thumbstick1 or Vector2.new(0, 0)
+    local size = stick.Magnitude
+    if size > DEAD then
+        local strength = math.min((size - DEAD) / (1 - DEAD), 1)
+        local viewport: Vector2 = app.Viewport or Vector2.new(1920, 1080)
+        local speed = CURSOR_SPEED * math.max(viewport.Y, 400) / 1080 * strength * strength
+        pad.Cursor = clampCursor(app, pad.Cursor + Vector2.new(stick.X, -stick.Y) / size * speed * dt)
+        pad.Focus = nil
+        pad.Seek = nil
+    end
+    seek(app, pad, now, dt)
+    local scroll: Vector2 = pad.Sticks.Thumbstick2 or Vector2.new(0, 0)
+    if math.abs(scroll.Y) > DEAD then
+        local amount = (math.abs(scroll.Y) - DEAD) / (1 - DEAD)
+        Hits.wheel(pad.Cursor, math.sign(scroll.Y) * amount * SCROLL_SPEED * dt)
+    end
+    local confirm = isDown(pad, "ButtonX")
+    if app:isCapturing() then
+        pad.Wait = true
+    elseif not confirm then
+        pad.Wait = false
+    end
+    pad.Confirm = confirm and not pad.Wait
+    app.Mouse = pad.Cursor
+end
+
+function Gamepad.hint(): string
+    local function label(name: string): string
+        return Gamepad.name(name) or name
+    end
+    return label("ButtonX") .. " select   " .. label("ButtonB") .. " back   " .. label("ButtonL1") .. " / " .. label("ButtonR1")
+        .. " pages   " .. label("ButtonY") .. " more   " .. label("ButtonSelect") .. " close"
+end
+
+function Gamepad.draw(app: App)
+    local pad = app.Pad
+    if not pad or not pad.Live then
+        return
+    end
+    local pal = app.Pal
+    local unit = math.max(app.Unit or 1, 0.5)
+    local alpha = math.clamp(app.State.IntroAlpha or 1, 0, 1)
+    local cursor: Vector2 = pad.Cursor
+    Painter.unclip()
+    Painter.scope("pad:focus")
+    local region = focused(app, cursor)
+    if region then
+        local grow = Vector2.new(3, 3) * unit
+        Painter.border(region.position - grow, region.size + grow * 2, 10 * unit, pal.Accent, 0.95 * alpha, 50, math.max(2, 2 * unit))
+    end
+    local dot = math.floor(11 * unit + 0.5)
+    local at = Vector2.new(math.floor(cursor.X - dot / 2 + 0.5), math.floor(cursor.Y - dot / 2 + 0.5))
+    Painter.rect(at, Vector2.new(dot, dot), pal.Accent, alpha, 51, dot / 2, true)
+    Painter.border(at, Vector2.new(dot, dot), dot / 2, pal.Text, 0.9 * alpha, 51, math.max(1, 1.5 * unit))
+    local box: Vector2 = app.WindowSize or Vector2.new(0, 0)
+    local place: Vector2 = app.WindowPos or Vector2.new(0, 0)
+    local viewport: Vector2 = app.Viewport or Vector2.new(0, 0)
+    local y = place.Y + box.Y + 16 * unit
+    if viewport.Y > 0 and y > viewport.Y - 12 * unit then
+        y = place.Y - 16 * unit
+    end
+    Painter.text(Gamepad.hint(), Vector2.new(place.X + box.X / 2, y), 13 * unit, pal.Text, 0.85 * alpha, 51, true, true)
+    Painter.scope(nil)
+end
+
+return Gamepad
+end
 modules["input/keys"] = function(...)
 
 local Keys = {}
@@ -701,11 +1403,21 @@ local function dropGenericModifiers(keys: KeySet)
     end
 end
 
+local function snapshot(): any
+    return service():GetKeysPressed()
+end
+
+local function leftButton(): boolean
+    return service():IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+end
+
+local function rightButton(): boolean
+    return service():IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+end
+
 local function readKeyboard(): KeySet
     local keys: KeySet = {}
-    local ok, pressed = pcall(function()
-        return service():GetKeysPressed()
-    end)
+    local ok, pressed = pcall(snapshot)
     if ok and type(pressed) == "table" then
         for index = 1, #pressed do
             local key = Keys.normalize(pressed[index].KeyCode.Name)
@@ -726,14 +1438,10 @@ end
 function Keys.pressed(includeMouse: boolean): KeySet
     local keys = readKeyboard()
     if includeMouse then
-        if readButton(function()
-            return service():IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
-        end) then
+        if readButton(leftButton) then
             keys.LeftMouse = true
         end
-        if readButton(function()
-            return service():IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
-        end) then
+        if readButton(rightButton) then
             keys.RightMouse = true
         end
     end
@@ -760,6 +1468,7 @@ end
 modules["input/window"] = function(...)
 
 local import: (string) -> any = ...
+local globals: typeof(require("../core/env")) = import("core/env")
 local Draw: typeof(require("../render/draw")) = import("render/draw")
 
 local Window = {}
@@ -770,7 +1479,7 @@ local MOVEMENT_KEYS = { "W", "A", "S", "D", "Up", "Down", "Left", "Right", "Spac
 local blocked: boolean? = nil
 local wheelBound = false
 local function bindWheel(state: boolean)
-    if state and string.find(tostring(getgenv().OkloUISkip), "wheel", 1, true) ~= nil then
+    if state and string.find(tostring(globals().OkloUISkip), "wheel", 1, true) ~= nil then
         state = false
     end
     if state == wheelBound then
@@ -818,6 +1527,7 @@ end
 modules["lib"] = function(...)
 
 local import: (string) -> any = ...
+local globals: typeof(require("./core/env")) = import("core/env")
 local Builder: typeof(require("./ui/builder")) = import("ui/builder")
 local Canvas: typeof(require("./render/canvas")) = import("render/canvas")
 local Color: typeof(require("./core/color")) = import("core/color")
@@ -825,6 +1535,7 @@ local Draw: typeof(require("./render/draw")) = import("render/draw")
 local Hits: typeof(require("./ui/hits")) = import("ui/hits")
 local Keys: typeof(require("./input/keys")) = import("input/keys")
 local Fonts: typeof(require("./ui/fonts")) = import("ui/fonts")
+local Gamepad: typeof(require("./input/gamepad")) = import("input/gamepad")
 local Pages: typeof(require("./ui/pages")) = import("ui/pages")
 local Panels: typeof(require("./ui/panels")) = import("ui/panels")
 local Painter: typeof(require("./ui/painter")) = import("ui/painter")
@@ -848,7 +1559,7 @@ local RELOAD_DELAY = 0.1
 local REGISTRY = "OkloUIInstances"
 
 local function registry(): Map
-    local environment = getgenv()
+    local environment = globals()
     local instances = environment[REGISTRY]
     if type(instances) ~= "table" then
         instances = {}
@@ -1101,6 +1812,7 @@ OkloUI.Canvas = Canvas
 OkloUI.Color = Color
 OkloUI.Util = Util
 OkloUI.Keys = Keys
+OkloUI.Gamepad = Gamepad
 OkloUI.Fonts = Fonts
 OkloUI.Storage = Storage
 OkloUI.Version = "1.0.0"
@@ -1109,6 +1821,9 @@ OkloUI.UpdateNoticeLog = true
 return OkloUI
 end
 modules["render/canvas"] = function(...)
+
+local import: (string) -> any = ...
+local globals: typeof(require("../core/env")) = import("core/env")
 
 local Canvas = {}
 
@@ -1147,7 +1862,7 @@ local made: { any } = {}
 
 function Canvas.adopt(id: string)
     pcall(function()
-        local environment = getgenv()
+        local environment = globals()
         local lists = environment.__OkloCanvasLists
         if type(lists) ~= "table" then
             lists = {}
@@ -1577,6 +2292,7 @@ modules["render/draw"] = function(...)
 
 local import: (string) -> any = ...
 local Fonts: typeof(require("../ui/fonts")) = import("ui/fonts")
+local globals: typeof(require("../core/env")) = import("core/env")
 
 local Draw = {}
 
@@ -1624,11 +2340,6 @@ local function place(gui: any)
         local player = game:GetService("Players").LocalPlayer
         gui.Parent = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 5)
     end)
-end
-
-local function globals(): any
-    local ok, env = pcall(getgenv)
-    return if ok and type(env) == "table" then env else _G
 end
 
 local function ensureRoot(): any
@@ -1766,7 +2477,7 @@ function Draw.endFrame()
     clipFrame = nil
 end
 
-local function place(object: any, shadow: Map, rawX: number, rawY: number, rawWidth: number, rawHeight: number, whole: boolean?)
+local function settle(object: any, shadow: Map, rawX: number, rawY: number, rawWidth: number, rawHeight: number, whole: boolean?)
     local target = clipFrame
     if shadow.holder ~= target then
         shadow.holder = target
@@ -1810,7 +2521,7 @@ function Draw.rect(): Node
     node.show, node.remove = show, remove
     function node.update(self: Node, x: number, y: number, width: number, height: number, color: Color3, alpha: number, z: number, radius: number, rotation: number?)
         local shadow = self.shadow
-        place(object, shadow, x, y, width, height)
+        settle(object, shadow, x, y, width, height)
         local turn = rotation or 0
         if shadow.rotation ~= turn then
             shadow.rotation = turn
@@ -1965,7 +2676,7 @@ function Draw.outline(): Node
     node.show, node.remove = show, remove
     function node.update(self: Node, x: number, y: number, width: number, height: number, color: Color3, light: Color3, alpha: number, z: number, radius: number, thickness: number, rotation: number, trail: boolean | number, solid: boolean?)
         local shadow = self.shadow
-        place(object, shadow, x, y, width, height)
+        settle(object, shadow, x, y, width, height)
         layer(object, shadow, z)
         rounded(object, shadow, radius)
         if shadow.thickness ~= thickness then
@@ -2062,7 +2773,7 @@ function Draw.text(): Node
             shadow.alpha = transparency
             object.TextTransparency = transparency
         end
-        place(object, shadow, x, y, width, height, true)
+        settle(object, shadow, x, y, width, height, true)
         layer(object, shadow, z)
         if face ~= nil and #text >= 6 and os.clock() >= nextSample and Fonts.wantsSample(font) and string.find(text, "^%S.*%S$") then
             nextSample = os.clock() + 0.25
@@ -2105,7 +2816,7 @@ function Draw.image(): Node
             shadow.alpha = transparency
             object.ImageTransparency = transparency
         end
-        place(object, shadow, x, y, width, height)
+        settle(object, shadow, x, y, width, height)
         layer(object, shadow, z)
         rounded(object, shadow, radius)
     end
@@ -2136,7 +2847,7 @@ function Draw.measure(text: string, size: number, font: number): number
 end
 
 function Draw.blocker(x: number, y: number, width: number, height: number, active: boolean)
-    if string.find(tostring(getgenv().OkloUISkip), "blocker", 1, true) ~= nil then
+    if string.find(tostring(globals().OkloUISkip), "blocker", 1, true) ~= nil then
         return
     end
     if not sink then
@@ -2485,6 +3196,7 @@ end
 modules["state/settings"] = function(...)
 
 local import: (string) -> any = ...
+local globals: typeof(require("../core/env")) = import("core/env")
 local Theme: typeof(require("../core/theme")) = import("core/theme")
 
 local Settings = {}
@@ -2500,12 +3212,11 @@ Settings.BASE_HEIGHT = 460
 Settings.PERSISTED_KEYS = {
     "Keybind", "OptionKeybinds",    "UITrans", "ButtonTrans", "Transparent", "LightMode", "AccentCol", "MainCol",
     "BackgroundEffect", "SnowCol", "SnowSize", "SnowSpeed", "SnowAmount", "SnowTrans",
-    "UIScale", "UILayoutVersion", "HighPerformanceMode", "UIFont", "AnimationsEnabled",
-    "PremiumEffects", "AnimationIntensity", "ReduceMotion", "NavSide", "Roundness", "ToggleRoundness",
+    "UIScale", "UILayoutVersion", "HighPerformanceMode", "UIFont", "ReduceMotion", "NavSide",
 } :: { string }
 
 Settings.UI_KEYS = {
-    "WatermarkEnabled", "RememberTab", "LastTab", "LockPosition", "ClickSound", "ToggleNotifications", "StartHidden", "FasterLoader", "AutoReload", "CompactSidebar",
+    "WatermarkEnabled", "ToggleNotifications", "StartHidden", "FasterLoader", "AutoReload", "CompactSidebar",
 } :: { string }
 
 Settings.COLOR_KEYS = {
@@ -2523,7 +3234,7 @@ Settings.APPEARANCE_KEYS = {
 Settings.APPEARANCE_COLOR_KEYS = { "AccentCol", "MainCol", "SnowCol" } :: { string }
 
 function Settings.defaultScale(): number
-    return math.max(0.10, tonumber(getgenv().OkloUIScale) or Settings.DEFAULT_SCALE)
+    return math.max(0.10, tonumber(globals().OkloUIScale) or Settings.DEFAULT_SCALE)
 end
 
 function Settings.create(): State
@@ -2578,126 +3289,6 @@ end
 
 return Settings
 end
-modules["ui/birdsheet"] = function(...)
-
-local import: (string) -> any = ...
-local Painter: typeof(require("./painter")) = import("ui/painter")
-local Storage: typeof(require("../core/storage")) = import("core/storage")
-
-local BirdSheet = {}
-
-local COLS, ROWS = 4, 4
-local PER_SHEET = COLS * ROWS
-local FPS = 30
-local DRAW_FRAMES = 58
-local FOLDER = "oklo scripts/loaders/standard"
-local BASE = "https://raw.githubusercontent.com/okdude42/main-scripts/main/loader/loader-assets/standard/"
-local NEEDED = math.ceil(DRAW_FRAMES / PER_SHEET)
-
-local urls: { [number]: string } = {}
-local started = false
-local failed = false
-
-BirdSheet.FRAMES = DRAW_FRAMES
-
-local function fetch(url: string): string?
-    local ok, response = pcall(function()
-        return request({ Url = url, Method = "GET" })
-    end)
-    if not ok or type(response) ~= "table" then
-        return nil
-    end
-    local status = tonumber(response.StatusCode) or 0
-    if status ~= 0 and (status < 200 or status >= 400) then
-        return nil
-    end
-    local body = response.Body
-    if type(body) == "string" and string.sub(body, 2, 4) == "PNG" then
-        return body
-    end
-    return nil
-end
-
-function BirdSheet.start()
-    if started or type(getcustomasset) ~= "function" or type(request) ~= "function" then
-        return
-    end
-    started = true
-    task.spawn(function()
-        for _, path in { "oklo scripts", "oklo scripts/loaders", FOLDER } do
-            if not Storage.ensureFolder(path) then
-                failed = true
-                return
-            end
-        end
-        for number = 1, NEEDED do
-            local path = FOLDER .. "/loader-bird-" .. number .. ".png"
-            if not Storage.isFile(path) then
-                local body: string? = nil
-                for attempt = 1, 4 do
-                    body = fetch(BASE .. "loader-bird-" .. number .. ".png")
-                    if body then
-                        break
-                    end
-                    task.wait(attempt)
-                end
-                if not body or not Storage.write(path, body) then
-                    failed = true
-                    return
-                end
-            end
-            local ok, asset = pcall(getcustomasset, path)
-            if not ok or type(asset) ~= "string" or asset == "" then
-                failed = true
-                return
-            end
-            pcall(function()
-                game:GetService("ContentProvider"):PreloadAsync({ asset })
-            end)
-            urls[number] = asset
-        end
-    end)
-end
-
-function BirdSheet.ready(): boolean
-    return not failed and #urls >= NEEDED
-end
-
-function BirdSheet.draw(frame: number, position: Vector2, side: number, alpha: number, zIndex: number, tint: Color3?)
-    local index = math.clamp(math.floor(frame), 0, DRAW_FRAMES - 1)
-    local sheet = index // PER_SHEET + 1
-    local url = urls[sheet]
-    if not url or side < 2 then
-        return
-    end
-    local slot = index % PER_SHEET
-    local outerAt, outerSize
-    local ox, oy, ow, oh = Painter.clipBox()
-    if ox and oy and ow and oh then
-        outerAt, outerSize = Vector2.new(ox, oy), Vector2.new(ow, oh)
-    end
-    local inner = Painter.active()
-    Painter.scope("bird:sheet:" .. sheet)
-    local left, top = position.X, position.Y
-    local right, bottom = left + side, top + side
-    if outerAt and outerSize then
-        left, top = math.max(left, outerAt.X), math.max(top, outerAt.Y)
-        right, bottom = math.min(right, outerAt.X + outerSize.X), math.min(bottom, outerAt.Y + outerSize.Y)
-    end
-    if right > left and bottom > top then
-        Painter.clip(Vector2.new(left, top), Vector2.new(right - left, bottom - top))
-        Painter.image(url, position - Vector2.new((slot % COLS) * side, (slot // COLS) * side), Vector2.new(side * COLS, side * ROWS), alpha, zIndex, 0, tint)
-    end
-    if outerAt and outerSize then
-        Painter.clip(outerAt, outerSize)
-    else
-        Painter.unclip()
-    end
-    Painter.scope(inner)
-end
-
-return BirdSheet
-end
 modules["ui/builder"] = function(...)
 
 local import: (string) -> any = ...
@@ -2706,7 +3297,6 @@ local Effects: typeof(require("./effects")) = import("ui/effects")
 local Hits: typeof(require("./hits")) = import("ui/hits")
 local Motion: typeof(require("./motion")) = import("ui/motion")
 local Painter: typeof(require("./painter")) = import("ui/painter")
-local Skyfx: typeof(require("./skyfx")) = import("ui/skyfx")
 
 local Builder = {}
 
@@ -3320,9 +3910,18 @@ local function cardHead(lines: number): number
     return if lines == 0 then CARD_TITLE_Y + 22 else CARD_TEXT_Y + (lines - 1) * CARD_LINE + 16
 end
 
+local function cardValues(spec: Map): { any }
+    local values = spec.values
+    if type(values) == "function" then
+        local ok, result = pcall(values)
+        values = if ok then result else nil
+    end
+    return if type(values) == "table" then values else {}
+end
+
 local function cardLabels(spec: Map): { string }
     local labels: { string } = {}
-    local values = spec.values
+    local values = cardValues(spec)
     if type(values) == "table" then
         for _, value in values do
             table.insert(labels, tostring(value))
@@ -3606,7 +4205,7 @@ function Section.cards(self: Map, options: Map): Map
             holder.Value = math.max(60, cursor + 6)
 
             local baseAlpha = kit.Alpha
-            for index, card in items do
+            local function drawCard(index: number, card: Map)
                 local key = card.Key
                 local rowIndex = (index - 1) // columns + 1
                 local column = if pack then (placed[index] or ((index - 1) % columns + 1)) - 1 else (index - 1) % columns
@@ -3617,7 +4216,7 @@ function Section.cards(self: Map, options: Map): Map
                 local t = if animated then clamp01((now - startedAt - 0.035 * (index - 1)) / 0.42) else 1
                 local entering = 1 - (1 - t) * (1 - t) * (1 - t)
                 if entering <= 0.001 then
-                    continue
+                    return
                 end
                 Painter.scope(key)
                 kit.Alpha = baseAlpha * entering
@@ -3757,9 +4356,16 @@ function Section.cards(self: Map, options: Map): Map
                                 raw = math.floor(raw + 0.5)
                             end
                             setRow(math.clamp(raw, minimum, maximum))
+                        end, fraction, function(direction: number)
+                            local step = spec.step or (if spec.float then (maximum - minimum) / 50 else 1)
+                            local raw = value + direction * step
+                            if spec.step then
+                                raw = minimum + math.floor((raw - minimum) / spec.step + 0.5) * spec.step
+                            end
+                            setRow(math.clamp(math.floor(raw * 1000 + 0.5) / 1000, minimum, maximum))
                         end)
                     elseif spec.cardKind == "dropdown" then
-                        local values: { any } = if type(spec.values) == "table" then spec.values else {}
+                        local values: { any } = cardValues(spec)
                         local current = spec.get()
                         local selected = 1
                         local labels = cardLabels(spec)
@@ -3846,6 +4452,21 @@ function Section.cards(self: Map, options: Map): Map
                             app:rememberClick(kit:p(left, ry + 2), kit:s(right - left, rh - 4), rowKey)
                             if not locked then spec.onClick(window) end
                         end)
+                    elseif spec.cardKind == "input" then
+                        local typing = app.Focus == spec.input
+                        local label = if typing then (app.Buffers[spec.input] or "") .. "|" else tostring(spec.display(app))
+                        local boxY, boxH = ry + (rh - 28) / 2, 28
+                        well(kit, pal, bg, left, boxY, inner, boxH, if typing then 1 else hot)
+                        if typing then
+                            kit:border(left, boxY, inner, boxH, boxH / 2, pal.Accent, 0.5 + 0.4 * math.sin(os.clock() * math.pi * 2), 1.5)
+                        end
+                        kit:text(clip(kit, label, 12, inner - 24), left + inner / 2, boxY + boxH / 2, 12, tone(if typing then pal.Text else mix(pal.Sub, pal.Text, 0.35 + 0.4 * hot)), true, true)
+                        kit:region(rowKey, left, boxY, inner, boxH, function()
+                            app:rememberClick(kit:p(left, boxY), kit:s(inner, boxH), rowKey)
+                            if not locked then
+                                app:beginInput(spec.input, "", { numeric = spec.numeric, commit = spec.commit, maxLength = spec.maxLength })
+                            end
+                        end)
                     else
                         local value = spec.get() == true
                         local info = spec.cardInfo
@@ -3889,11 +4510,18 @@ function Section.cards(self: Map, options: Map): Map
                     Painter.scope(key)
                 end
 
+                local function safeRow(spec: Map, rowKey: string, ry: number, rh: number, fade: number)
+                    if not pcall(drawRow, spec, rowKey, ry, rh, fade) then
+                        kit.Alpha = baseAlpha * entering
+                        Painter.scope(key)
+                    end
+                end
+
                 local cursorY = y + head
                 local pad = if #card.Inline > 0 then math.max(0, bases[index] - owns[index]) / #card.Inline else 0
                 for position, spec in card.Inline do
                     local rh = rowHeight(spec)
-                    drawRow(spec, card.InlineKeys[position], cursorY + pad / 2, rh, 1)
+                    safeRow(spec, card.InlineKeys[position], cursorY + pad / 2, rh, 1)
                     cursorY += rh + pad
                 end
 
@@ -3927,7 +4555,7 @@ function Section.cards(self: Map, options: Map): Map
                             local fade = kit:ease(card.ExtraFades[position], if card.Open and room > 0.45 then 1 else 0, if card.Open then 13 else 26)
                             local shown = fade * math.clamp(room * 3, 0, 1)
                             if shown > 0.004 then
-                                drawRow(spec, card.ExtraKeys[position], ey, rh, shown * shown * (3 - 2 * shown))
+                                safeRow(spec, card.ExtraKeys[position], ey, rh, shown * shown * (3 - 2 * shown))
                             end
                             ey += rh
                         end
@@ -3941,7 +4569,296 @@ function Section.cards(self: Map, options: Map): Map
                 end
                 kit:scope(nil)
             end
+            for index, card in items do
+                if not pcall(drawCard, index, card) then
+                    kit:scope(nil)
+                    kit.Alpha = baseAlpha
+                end
+            end
             kit.Alpha = baseAlpha
+        end,
+    })
+end
+
+local LIST_ROW, LIST_HEAD, LIST_ROUND, LIST_PAD, LIST_GAP = 46, 24, 14, 16, 8
+local listSerial = 0
+
+local function textOf(value: any): string
+    if type(value) == "function" then
+        local ok, result = pcall(value)
+        return if ok and result ~= nil then tostring(result) else ""
+    end
+    return if value ~= nil then tostring(value) else ""
+end
+
+local function ruled(rule: any, window: any): boolean
+    if type(rule) == "function" then
+        local ok, result = pcall(rule, window)
+        return ok and result == true
+    end
+    return rule == true
+end
+
+local function sliderLabel(spec: Map, value: number): string
+    if type(spec.format) == "function" then
+        local ok, text = pcall(spec.format, value)
+        if ok then
+            return tostring(text)
+        end
+    end
+    return if spec.float then string.format("%.2f", value) else tostring(math.floor(value + 0.5))
+end
+
+function Section.list(self: Map, options: Map): Map
+    local window = self.Window
+    listSerial += 1
+    local prefix = "list" .. listSerial .. "_"
+    local header: string? = options.Title
+    local items: { Map } = {}
+    local words: { string } = {}
+    local finds: { Map } = {}
+    for index, source in options.Items or {} do
+        local item: Map = { Title = source.Title, Text = source.Text, Show = source.Show, Disabled = source.Disabled, Key = prefix .. index, Controls = {} }
+        for position, descriptor in source.Controls or {} do
+            local copy = table.clone(descriptor)
+            if copy.Name == nil then
+                copy.Name = if type(source.Title) == "string" then source.Title else "Option"
+            end
+            item.Controls[position] = cardControl(window, self.TabSpec, copy)
+        end
+        items[index] = item
+        if type(source.Title) == "string" then
+            local about = textOf(source.Text) .. " " .. tostring(source.Keywords or "")
+            table.insert(words, string.lower(source.Title .. " " .. about))
+            table.insert(finds, { Text = source.Title, Words = about, Key = item.Key, Control = item.Controls[1] })
+        end
+    end
+    local holder = { Value = (if header then LIST_HEAD else 0) + #items * LIST_ROW + LIST_GAP }
+    return self:add({
+        Type = "Custom",
+        Height = holder,
+        Bare = true,
+        Finds = finds,
+        Count = #items,
+        Keywords = table.concat(words, " "),
+        Render = function(kit: any, app: any)
+            local pal = app.Pal
+            local state = app.State
+            local now = os.clock()
+            local width = kit.Width
+            local rows: { Map } = {}
+            for _, item in items do
+                if item.Show == nil or ruled(item.Show, window) then
+                    table.insert(rows, item)
+                end
+            end
+            local top = if header then LIST_HEAD else 0
+            local height = #rows * LIST_ROW
+            holder.Value = if #rows == 0 then 0.01 else top + height + LIST_GAP
+            if #rows == 0 then
+                return
+            end
+            local mark = app.Highlight
+            local markKey: string? = if mark and mark.Spec and mark.Spec.finds == finds then mark.Key else nil
+            local markLevel: number = if markKey then app.HighlightLevel or 0 else 0
+            local light: number = pal.Light or 0
+            local radius = LIST_ROUND * Painter.curve()
+            if header then
+                kit:text(header, 6, 12, 11, mix(pal.Sub, pal.Text, 0.25), false, true, kit:boldFace())
+            end
+            local bg = mix(pal.Panel, pal.Text, 0.02)
+            kit:box(0, top, width, height, pal.Text, 0.038 - 0.016 * light, radius)
+            kit:border(0, top, width, height, radius, pal.Text, 0.065, 1)
+
+            local function draw(item: Map, index: number)
+                local key = item.Key
+                local y = top + (index - 1) * LIST_ROW
+                local middle = y + LIST_ROW / 2
+                local off = ruled(item.Disabled, window)
+                local dim = kit:ease(key .. ":off", if off then 1 else 0, 12)
+                Painter.scope(key)
+                local hot = kit:ease(key .. ":hot", if not off and under(kit, 0, y, width, LIST_ROW) then 1 else 0, 14)
+                local base = kit.Alpha
+                kit:box(4, y + 3, width - 8, LIST_ROW - 6, pal.Text, 0.032 * hot, 10)
+                if index > 1 then
+                    kit:box(LIST_PAD, y, width - LIST_PAD * 2, 1, pal.Text, 0.06, 0)
+                end
+                kit.Alpha = base * (1 - 0.55 * dim)
+                local right = width - LIST_PAD
+                local first: Map? = item.Controls[1]
+                for position = #item.Controls, 1, -1 do
+                    local spec = item.Controls[position]
+                    local part = key .. ":c" .. position
+                    local kind = spec.cardKind
+                    local lit = kit:ease(part .. ":lit", if not off and (kit:hovered(part) or app.OpenDropdown == spec or app.Focus == spec.input and spec.input ~= nil) then 1 else 0, 16)
+                    if kind == "toggle" then
+                        local value = spec.get() == true
+                        right -= kit.SWITCH_W or 34
+                        kit:miniSwitch(part, right, middle - 10, value, function()
+                            if not off then
+                                spec.set(not value)
+                            end
+                        end, dim)
+                    elseif kind == "slider" then
+                        local minimum, maximum = spec.min, spec.max
+                        local value = tonumber(spec.get()) or minimum
+                        local fraction = clamp01((value - minimum) / math.max(1e-6, maximum - minimum))
+                        local held = Hits.isDragging(part)
+                        local smooth = clamp01(Motion.spring(state, app.Springs, part .. ":f", fraction, app.Dt, if held then 0.1 else 0.24, 1))
+                        local boxKey = part .. ":value"
+                        local typing = app.Focus == boxKey
+                        local shown = if typing then (app.Buffers[boxKey] or "") .. "|" else sliderLabel(spec, value)
+                        local boxW = 48
+                        right -= boxW
+                        local boxX = right
+                        well(kit, pal, bg, boxX, middle - 12, boxW, 24, if typing or kit:hovered(boxKey) then 1 else 0)
+                        kit:text(clip(kit, shown, 11.5, boxW - 8), boxX + boxW / 2, middle, 11.5, pal.Text, true, true)
+                        kit:region(boxKey, boxX, middle - 12, boxW, 24, function()
+                            if not off then
+                                app:beginInput(boxKey, sliderLabel(spec, value), { numeric = true, commit = function(text: string)
+                                    local typed = tonumber(text)
+                                    if typed then
+                                        app:setSlider(spec, typed)
+                                    end
+                                end })
+                            end
+                        end)
+                        local travel = math.min(150, width * 0.3)
+                        right -= 14 + travel
+                        local left = right
+                        local grab = kit:ease(part .. ":grab", if held then 1 else 0, 18)
+                        local knob = 14 + 2 * grab
+                        local at = left + travel * smooth
+                        kit:box(left, middle - 2.5, travel, 5, mix(bg, pal.Text, 0.13), 1, 2.5)
+                        kit:box(left, middle - 2.5, math.max(5, at - left), 5, kit.switchFill(pal), 1, 2.5)
+                        kit:box(at - knob / 2, middle - knob / 2 + 1.5, knob, knob, SHADOW, 0.28, knob / 2)
+                        kit:box(at - knob / 2, middle - knob / 2, knob, knob, KNOB_WHITE, 1, knob / 2)
+                        if not off then
+                            kit:dragBar(part, left - 8, middle - 14, travel + 16, 28, left, travel, function(share: number)
+                                local raw = minimum + share * (maximum - minimum)
+                                if spec.step then
+                                    raw = minimum + math.floor((raw - minimum) / spec.step + 0.5) * spec.step
+                                elseif not spec.float then
+                                    raw = math.floor(raw + 0.5)
+                                end
+                                spec.set(math.clamp(raw, minimum, maximum))
+                            end, fraction, function(direction: number)
+                                local step = spec.step or (if spec.float then (maximum - minimum) / 50 else 1)
+                                spec.set(math.clamp(math.floor((value + direction * step) * 1000 + 0.5) / 1000, minimum, maximum))
+                            end)
+                        end
+                    elseif kind == "dropdown" and spec.segment then
+                        local values = cardValues(spec)
+                        local current = spec.get()
+                        local selected = 1
+                        for number, value in values do
+                            if value == current then
+                                selected = number
+                            end
+                        end
+                        local labels = cardLabels(spec)
+                        local segmentWidth = math.max(150, kit:segmentWidth(labels))
+                        right -= segmentWidth
+                        kit:segment(part, right, middle - 14, segmentWidth, 28, labels, selected, function(choice: number)
+                            if not off then
+                                spec.set(values[choice])
+                            end
+                        end, dim)
+                    elseif kind == "dropdown" then
+                        local boxW = math.min(140, width * 0.3)
+                        right -= boxW
+                        local boxX = right
+                        well(kit, pal, bg, boxX, middle - 14, boxW, 28, lit)
+                        local value = tostring(spec.get())
+                        local cut = #value
+                        local picked = value
+                        while cut > 1 and kit:measure(picked, 12) > boxW - 36 do
+                            cut -= 1
+                            picked = string.sub(value, 1, cut) .. ".."
+                        end
+                        kit:text(picked, boxX + 12, middle, 12, pal.Text, false, true)
+                        local arrow = mix(pal.Sub, pal.Text, lit)
+                        kit:chevron(boxX + boxW - 14, middle - 3.2, -1, arrow, 3, 1.6)
+                        kit:chevron(boxX + boxW - 14, middle + 3.2, 1, arrow, 3, 1.6)
+                        local boxAt, boxSize = kit:p(boxX, middle - 14), kit:s(boxW, 28)
+                        if app.OpenDropdown == spec then
+                            app.DropdownBox = { Position = boxAt, Size = boxSize }
+                        end
+                        kit:region(part, boxX, middle - 14, boxW, 28, function()
+                            if not off then
+                                app:rememberClick(boxAt, boxSize, part)
+                                spec.above = boxAt.Y > app.WindowPos.Y + app.WindowSize.Y * 0.56
+                                app:toggleDropdown(spec)
+                            end
+                        end)
+                    elseif spec.input then
+                        local boxW = math.min(170, width * 0.34)
+                        right -= boxW
+                        local boxX = right
+                        local typing = app.Focus == spec.input
+                        local label = if typing then (app.Buffers[spec.input] or "") .. "|" else tostring(spec.display(app))
+                        well(kit, pal, bg, boxX, middle - 14, boxW, 28, if typing then 1 else lit)
+                        if typing then
+                            kit:border(boxX, middle - 14, boxW, 28, 14, pal.Accent, 0.5 + 0.4 * math.sin(now * math.pi * 2), 1.5)
+                        end
+                        kit:text(clip(kit, label, 12, boxW - 24), boxX + 12, middle, 12, if typing or label ~= tostring(spec.text) then pal.Text else pal.Sub, false, true)
+                        kit:region(part, boxX, middle - 14, boxW, 28, function()
+                            if not off then
+                                app:beginInput(spec.input, "", { numeric = spec.numeric, commit = spec.commit, maxLength = spec.maxLength })
+                            end
+                        end)
+                    else
+                        local label: any = spec.label
+                        if type(label) == "function" then
+                            local ok, result = pcall(label, window)
+                            label = if ok then result else nil
+                        end
+                        label = tostring(label or spec.text or "Run")
+                        local boxW = math.max(64, kit:measure(label, 12) + 28)
+                        right -= boxW
+                        local boxX = right
+                        well(kit, pal, bg, boxX, middle - 14, boxW, 28, lit)
+                        kit:text(label, boxX + boxW / 2, middle, 12, mix(pal.Text, pal.Sub, 0.12 * (1 - lit)), true, true)
+                        kit:region(part, boxX, middle - 14, boxW, 28, function()
+                            if not off then
+                                app:rememberClick(kit:p(boxX, middle - 14), kit:s(boxW, 28), part)
+                                spec.onClick(window)
+                            end
+                        end)
+                    end
+                    right -= 8
+                end
+                if first and first.cardKind == "toggle" and #item.Controls == 1 and not off then
+                    kit:region(key .. ":row", 0, y, right, LIST_ROW, function()
+                        first.set(not (first.get() == true))
+                    end)
+                end
+                local room = right - LIST_PAD - 4
+                local title = textOf(item.Title)
+                local about = textOf(item.Text)
+                local titleShown, titleSize = fitName(kit, title, 13.5, room)
+                kit:text(titleShown, LIST_PAD, if about == "" then middle else middle - 8, titleSize, pal.Text, false, true)
+                if about ~= "" then
+                    local aboutShown, aboutSize = fitName(kit, about, 11.5, room)
+                    kit:text(aboutShown, LIST_PAD, middle + 9, aboutSize, pal.Sub, false, true)
+                end
+                kit.Alpha = base
+                if markKey == key then
+                    mark.Offset = y
+                    if markLevel > 0.004 then
+                        Effects.highlight(state, now, kit:p(4, y + 3), kit:s(width - 8, LIST_ROW - 6), app.Unit, markLevel * kit.Alpha, 10 * kit.ScreenSize.X / kit.Width, pal.Accent, kit.ZText + 1)
+                    end
+                end
+                Painter.scope(nil)
+            end
+
+            local owner = Painter.active()
+            for index, item in rows do
+                if not pcall(draw, item, index) then
+                    kit.Alpha = app.Alpha.Text
+                end
+            end
+            Painter.scope(owner)
         end,
     })
 end
@@ -4084,7 +5001,7 @@ for _, kind in CONTROL_TYPES do
     end
 end
 
-for _, name in { "card", "status", "segment", "advanced", "grid", "presets", "hero", "tiles", "matrix", "chips" } do
+for _, name in { "card", "status", "segment", "advanced", "grid", "presets", "hero", "tiles", "matrix", "chips", "list" } do
     Tab[name] = function(self: Map, ...: any): Map
         local section = self:main()
         return section[name](section, ...)
@@ -4144,7 +5061,6 @@ local SPACE_XS, SPACE_S, SPACE_M, SPACE_L = 4, 8, 12, 16
 local ROW_HEIGHT = 28
 local ROW_GAP = 2
 local ROW_ROUND = 6
-local HEADER_HEIGHT = 24
 local NAV_TOP = 60
 local TOOLBAR_Y, TOOLBAR_BUTTON = 14, 26
 local CHEVRON_WIDTH = 24
@@ -4405,19 +5321,6 @@ local function finderRow(app: App, key: string, x: number, y: number, w: number,
             haloKick(app, key)
             onClick()
         end })
-    end
-end
-
-local function finderHeader(app: App, key: string, x: number, y: number, w: number, label: string, alpha: number, onClick: (() -> ())?)
-    local pal = app.Pal
-    local outer = Painter.active()
-    Painter.scope(key)
-    local hovered = app.HoverKey == key and not app.Modal and onClick ~= nil
-    local hover = ease(app, key, if hovered then 1 else 0, 14 * Motion.speed(app.State))
-    Painter.text(label, app:pos(x + SPACE_S, y + HEADER_HEIGHT - 9), 10.5 * app.TextScale, Color.lerp(pal.Sub, pal.Text, hover), app.Alpha.Text * alpha * 0.85, Z_NAV_TEXT, false, true, boldFace())
-    Painter.scope(outer)
-    if onClick and not app.Modal and alpha > 0.5 then
-        Hits.add({ key = key, position = app:pos(x, y), size = app:size(w, HEADER_HEIGHT), click = onClick })
     end
 end
 
@@ -5114,26 +6017,6 @@ local function drawSearch(app: App, right: number, alpha: number)
     end
 end
 
-local function swapLabel(app: App, key: string, text: string): (string, number)
-    local store: { [string]: string } = app.SwapLabels
-    if not store then
-        store = {}
-        app.SwapLabels = store
-    end
-    local shown = store[key]
-    if shown == nil then
-        store[key] = text
-        app.NavAnim[key] = 1
-        return text, 1
-    end
-    local fade = ease(app, key, if shown == text then 1 else 0, 20 * Motion.speed(app.State))
-    if shown ~= text and fade < 0.03 then
-        store[key] = text
-        shown = text
-    end
-    return shown, fade
-end
-
 local function headerSteady(app: App, key: string, text: string, upcoming: string?): boolean
     local state = app.State
     local last: { [string]: string } = app.HeaderText
@@ -5585,8 +6468,8 @@ local function drawTip(app: App)
     for _, line in lines do
         widest = math.max(widest, Painter.textWidth(line, size))
     end
-    local padX = math.floor(12 * unit + 0.5)
-    local padY = math.floor(7 * unit + 0.5)
+    local padX = math.floor(14 * unit + 0.5)
+    local padY = math.floor(8 * unit + 0.5)
     local lineHeight = math.floor(size * 1.2 + 0.5)
     local width = 2 * math.ceil(widest / 2 + padX)
     local height = 2 * math.ceil((#lines * lineHeight) / 2 + padY)
@@ -5605,7 +6488,7 @@ local function drawTip(app: App)
     Painter.border(at, size2, round, pal.Accent, shown * 0.4, Z_TIP + 1, 1)
     local top = at.Y + (height - #lines * lineHeight) / 2
     for index, line in lines do
-        Painter.text(line, Vector2.new(at.X + width / 2, math.floor(top + (index - 0.5) * lineHeight + 0.5) - math.floor(size / 6 + 0.5) + 1), size, pal.Text, shown, Z_TIP + 1, true, true)
+        Painter.text(line, Vector2.new(at.X + width / 2, math.floor(top + (index - 0.5) * lineHeight + 0.5)), size, pal.Text, shown, Z_TIP + 1, true, true)
     end
     Painter.scope(nil)
 end
@@ -5676,101 +6559,6 @@ local function itemOf(app: App, name: string): ({ [string]: any }?, number)
         end
     end
     return nil, 0
-end
-
-local function segmented(app: App, key: string, x: number, y: number, width: number, height: number, labels: { string }, index: number, alpha: number, centered: boolean, onPick: (number) -> ())
-    local pal = app.Pal
-    local count = #labels
-    if count == 0 or alpha <= 0.004 then
-        return
-    end
-    local unit = math.max(0.01, app.Unit)
-    local inset = 3
-    local room = width - inset * 2
-    local textSize = math.floor(12.5 * app.TextScale + 0.5)
-    local pad = 28
-    local widths: { number } = {}
-    local natural = 0
-    for _ = 1, 8 do
-        natural = 0
-        for number, label in labels do
-            widths[number] = Painter.textWidth(label, textSize) / unit + pad
-            natural += widths[number]
-        end
-        if natural <= room then
-            break
-        elseif pad > 16 then
-            pad = math.max(16, pad - 6)
-        elseif textSize > MIN_TEXT then
-            textSize -= 1
-        else
-            break
-        end
-    end
-    local widest = 0
-    for number in labels do
-        widest = math.max(widest, widths[number])
-    end
-    if widest * count <= room or natural > room then
-        if widest * count <= room then
-            for number in labels do
-                widths[number] = widest
-            end
-            natural = widest * count
-        end
-    end
-    local squeeze = if natural > room then room / natural else 1
-    local total = natural * squeeze
-    local spare = if centered then 0 else math.max(0, room - natural) / count
-    local left = if centered then x + (width - total) / 2 - inset else x
-    local trackW = if centered then total + inset * 2 else width
-    local starts: { number } = {}
-    local cells: { number } = {}
-    local cursor = left + inset
-    for number in labels do
-        starts[number] = cursor
-        cells[number] = widths[number] * squeeze + spare
-        cursor += cells[number]
-    end
-    local light = pal.Light
-    local trackPos, trackSize = whole(app:pos(left, y)), app:size(trackW, height)
-    local trackR = trackSize.Y / 2
-    Painter.scope(key .. ":track")
-    Painter.rect(trackPos, trackSize, Color.lerp(pal.Panel, pal.Text, 0.06 - 0.02 * light), app.Alpha.Btn * alpha * (0.85 + 0.15 * light), Z_NAV - 1, trackR, true)
-    Painter.border(trackPos, trackSize, trackR, pal.Text, app.Alpha.Btn * alpha * 0.06, Z_NAV - 1, 1)
-    Painter.scope(nil)
-    local slot = math.clamp(spring(app, key .. ":slot", index, 0.32, 0.88), 1, count)
-    local low = math.floor(slot)
-    local high = math.min(count, low + 1)
-    local share = slot - low
-    local thumbX = starts[low] + (starts[high] - starts[low]) * share
-    local thumbW = cells[low] + (cells[high] - cells[low]) * share
-    Painter.scope(key .. ":thumb")
-    local thumbPos = app:pos(thumbX, y + inset)
-    local thumbSize = app:size(thumbW, height - inset * 2)
-    local thumbR = thumbSize.Y / 2
-    local thumbColor = Color.lerp(Color.lerp(pal.Panel, pal.Text, 0.12), Color3.new(1, 1, 1), light)
-    Painter.rect(thumbPos + Vector2.new(0, app.Unit), thumbSize, Color3.new(0, 0, 0), app.Alpha.Btn * alpha * (0.22 - 0.12 * light), Z_NAV, thumbR, true)
-    Painter.rect(thumbPos, thumbSize, thumbColor, app.Alpha.Btn * alpha, Z_NAV, thumbR, true)
-    Painter.border(thumbPos, thumbSize, thumbR, pal.Text, app.Alpha.Btn * alpha * 0.06, Z_NAV, 1)
-    Painter.scope(nil)
-    for number in labels do
-        local cellKey = key .. ":" .. number
-        local hovered = app.HoverKey == cellKey and not app.Modal
-        local lit = ease(app, cellKey .. ":lit", if number == index then 1 else 0, 14 * Motion.speed(app.State))
-        local hover = ease(app, cellKey, if hovered then 1 else 0, 16 * Motion.speed(app.State))
-        local cell = cells[number]
-        local labelSize = textSize
-        local label = clipped(labels[number], labelSize, (cell - 8) * app.Unit)
-        Painter.scope(cellKey)
-        Painter.text(label, whole(app:pos(starts[number] + cell / 2, y + height / 2)), labelSize, Color.lerp(Color.lerp(pal.Sub, pal.Text, 0.55 * hover), pal.Text, lit), app.Alpha.Text * alpha, Z_NAV_TEXT, true, true)
-        Painter.scope(nil)
-        if not app.Modal and alpha > 0.5 then
-            Hits.add({ key = cellKey, position = app:pos(starts[number], y), size = app:size(cell, height), click = function()
-                onPick(number)
-            end })
-        end
-    end
 end
 
 local function fitShares(natural: { number }, room: number): { number }
@@ -6318,7 +7106,6 @@ local function shellSidebar(app: App, now: number)
     index += 1
     local mains = 0
     local toolCount = 1 + (if #app:settingsTabs() > 0 then 1 else 0) + (if Farm.available(app) then 1 else 0)
-    local rail: number = app.CompactT or 0
     do
         local mainCount = 0
         for _, tab in app.Tabs do
@@ -6452,33 +7239,6 @@ local function shellSidebar(app: App, now: number)
 end
 
 
-local function topPill(app: App, x0: number, mw: number, alpha: number)
-    local items = mainItems(app)
-    if #items <= 1 then
-        return
-    end
-    local labels: { string } = {}
-    for number, item in items do
-        labels[number] = item.Label
-    end
-    local current = app.State.NextTab or app.State.CurrentTab
-    local _, index = itemOf(app, current)
-    local picked = index
-    if picked == 0 then
-        picked = app.ShellPillLast or 1
-    else
-        app.ShellPillLast = picked
-    end
-    local shown = ease(app, "shell:pill:on", if index > 0 then 1 else 0.55, 10 * Motion.speed(app.State))
-    segmented(app, "shell:top", x0 + 20, TOP_PILL_Y, mw - 40, TOP_PILL_H, labels, picked, alpha * shown, true, function(number: number)
-        local item = items[number]
-        local remembered: { [string]: string } = app.ShellGroupTab or {}
-        app.ShellGroupTab = remembered
-        local name = remembered[item.Label] or item.Tabs[1]
-        app:switchTab(name)
-    end)
-end
-
 
 local function greeting(): string
     local hour = tonumber(os.date("%H")) or 12
@@ -6585,17 +7345,6 @@ local function miniSwitch(app: App, key: string, position: Vector2, on: boolean,
     local value = math.clamp(spring(app, key .. ":on", if on then 1 else 0, 0.2, 1), 0, 1)
     local side = whole(app:size(17, 17)).X
     Kit.checkbox(pal, position + Vector2.new(whole(app:size(26, 0)).X - side, (whole(app:size(0, 15)).Y - side) / 2), side, value, 0, 0, 0, alpha, Z_NAV_TEXT, app.Unit)
-    do return end
-    local size = whole(app:size(26, 15))
-    local radius = size.Y / 2
-    local track = Color.lerp(Color.lerp(pal.Panel, pal.Text, 0.16), pal.Accent, value)
-    Painter.rect(position, size, track, alpha, Z_NAV_TEXT, radius, true)
-    local knob = size.Y - math.max(2, math.floor(3 * app.Unit + 0.5))
-    local pad = (size.Y - knob) / 2
-    local at = position + Vector2.new(pad + (size.X - knob - pad * 2) * value, pad)
-    Painter.rect(at + Vector2.new(0, 0.5 * app.Unit), Vector2.new(knob, knob), Color3.new(0, 0, 0), alpha * 0.18, Z_NAV_TEXT + 1, knob / 2, true)
-    local brightTrack = (pal.Accent.R * 0.299 + pal.Accent.G * 0.587 + pal.Accent.B * 0.114) > 0.62
-    Painter.rect(at, Vector2.new(knob, knob), Color.lerp(Color3.new(1, 1, 1), if brightTrack then Color3.fromRGB(20, 20, 24) else Color3.new(1, 1, 1), value), alpha, Z_NAV_TEXT + 1, knob / 2, true)
 end
 
 local function quickCard(app: App, number: number, card: { [string]: any }, x: number, y: number, w: number, alpha: number)
@@ -6907,9 +7656,9 @@ local function homeContent(app: App, x0: number, mw: number, alpha: number, boxA
     if alpha * (1 - morph) > 0.004 and cardRows > 0 then
         local labelY = boxRest + BOX_H + 26
         local labelFade = Motion.glide(math.clamp(1 - morph * 2.4, 0, 1))
-        local rest = alpha * labelFade
+        local shine = alpha * labelFade
         Painter.scope("home:quick")
-        Painter.text((app.HomeSpec and app.HomeSpec.QuickLabel) or "Quick Presets", whole(app:pos(x + 2, labelY + (1 - labelFade) * 10)), math.floor(10 * app.TextScale + 0.5), pal.Sub, app.Alpha.Text * rest * 0.9, Z_NAV_TEXT, false, true, boldFace())
+        Painter.text((app.HomeSpec and app.HomeSpec.QuickLabel) or "Quick Presets", whole(app:pos(x + 2, labelY + (1 - labelFade) * 10)), math.floor(10 * app.TextScale + 0.5), pal.Sub, app.Alpha.Text * shine * 0.9, Z_NAV_TEXT, false, true, boldFace())
         Painter.scope(nil)
         local cardW = (cw - CARD_GAP) / 2
         for number, card in cards do
@@ -7055,7 +7804,7 @@ local function shellContent(app: App, tab: { [string]: any }, section: { [string
         end
     end
     if #tab.sections > 1 and not searching then
-        local labels: { string } = tab.SegLabels
+        local labels: any = tab.SegLabels
         if not labels or #labels ~= #tab.sections then
             labels = {}
             for number, entry in tab.sections do
@@ -7111,12 +7860,14 @@ local function shellDraw(app: App, now: number, tab: { [string]: any }, section:
     app.WindowPos, m.Height, m.SidebarWidth = savedPos, savedHeight, savedWidth
     ;(app :: any).FloatSaved = nil
     local result = table.pack(shellContent(app, tab, section, index))
-    drawTip(app)
+    if not app.SettingsVisible then
+        drawTip(app)
+    end
     return result[1], result[2], result[3], result[4]
 end
 
 
-local SET_NAV = 176
+local SET_NAV = 52
 local SET_LIFT = 16
 
 function Chrome.drawSettings(app: App, now: number)
@@ -7183,8 +7934,8 @@ function Chrome.drawSettings(app: App, now: number)
     local index = Layout.activeIndex(app, tab)
     local section = tab.sections[index]
 
-    local pw = math.min(m.Width - 44, 680)
-    local ph = math.min(m.Height - 40, 470)
+    local pw = math.min(m.Width - 44, 640)
+    local ph = math.min(m.Height - 96, 420)
     local px = (m.Width - pw) / 2
     local py = (m.Height - ph) / 2 + (1 - open) * 16
     local position, size = app:pos(px, py), app:size(pw, ph)
@@ -7217,100 +7968,53 @@ function Chrome.drawSettings(app: App, now: number)
     local navX, navY, navW, navH = px + 8, py + 8, SET_NAV, ph - 16
     Painter.scope("set:nav")
     Painter.rect(app:pos(navX, navY), app:size(navW, navH), pal.Text, shown * (0.05 - 0.02 * pal.Light), 2, rad(app, 16), true)
-    Painter.text("Settings", whole(app:pos(navX + 18, navY + 26)), math.floor(15 * app.TextScale + 0.5), pal.Text, text, 6, false, true, Painter.bold())
     Painter.scope(nil)
     local target = set.Next or set.Page
-    local rowY = navY + 52
+    local rowStep = SB_ROW + 16
+    local rowY = navY + math.max(10, (navH - (#names * rowStep - 16)) / 2)
     local pillY: number? = nil
-    for number, name in names do
+    for _, name in names do
         local entry = app.TabByName[name]
         local active = name == target
         if active then
             pillY = rowY
         end
         local keep = app.CompactT
-        app.CompactT = 0
-        sidebarRow(app, "set:nav:" .. name, navX + 8, rowY, navW - 16, entry.label, function(center: Vector2, color: Color3, alpha: number)
-            pageIcon(app, name, center, 16, color, alpha, Z_NAV_TEXT)
+        app.CompactT = 1
+        sidebarRow(app, "set:nav:" .. name, navX + 4, rowY, navW - 8, entry.label, function(center: Vector2, color: Color3, alpha: number)
+            pageIcon(app, name, center, 19, color, alpha, Z_NAV_TEXT)
         end, active, 1, function()
             app:openSettings(name)
         end)
         app.CompactT = keep
-        rowY += SB_ROW + 2
+        rowY += rowStep
     end
     if pillY then
         local at = spring(app, "set:pill", pillY, 0.34, 0.86)
         local fast = math.abs(Motion.velocity(app.Springs, "set:pill"))
         local stretch = math.min(fast / 900, 0.2)
         Painter.scope("set:pill")
-        Painter.rect(app:pos(navX + 8, at - SB_ROW * stretch / 2), app:size(navW - 16, SB_ROW * (1 + stretch)), pal.Text, app.Alpha.Btn * (0.085 - 0.03 * pal.Light), Z_NAV, rad(app, 9), true)
+        Painter.rect(app:pos(navX + (navW - 36) / 2, at - 3 - SB_ROW * stretch / 2), app:size(36, SB_ROW + 6 + SB_ROW * stretch), pal.Text, app.Alpha.Btn * (0.095 - 0.035 * pal.Light), Z_NAV, rad(app, 11), true)
         Painter.scope(nil)
-    end
-    do
-        local options = app.Options
-        local invite = tostring(options.Discord or "")
-        local address = if invite ~= "" then (string.gsub(string.gsub(invite, "^https?://", ""), "^www%.", "")) else tostring(options.Title or "")
-        local labelSize = math.max(MIN_TEXT, math.floor(11.5 * app.TextScale + 0.5))
-        local tagSize = math.max(MIN_TEXT, math.floor(10 * app.TextScale + 0.5))
-        local buttonH = 32
-        local versionY = navY + navH - 17
-        local inviteY = navY + navH - 31 - buttonH
-        local edgeX = navX + 18
-
-        local hasInvite = invite ~= ""
-        do
-            local key = "set:discord"
-            local hovered = hasInvite and live and not overlay and app.HoverKey == key
-            local hover = ease(app, key, if hovered then 1 else 0, 16 * Motion.speed(state))
-            local held = math.clamp(spring(app, key .. ":held", if hovered and Hits.isPressed(key) then 1 else 0, 0.14, 1), 0, 1)
-            local position = whole(app:pos(navX + 8, inviteY))
-            local size = whole(app:size(navW - 16, buttonH))
-            local middleY = position.Y + size.Y / 2
-            local radius = rad(app, 9)
-            Painter.scope(key)
-            Painter.rect(position, size, pal.Text, app.Alpha.Btn * shown * (0.045 - 0.015 * pal.Light + 0.035 * hover + 0.03 * held), 3, radius, true)
-            Painter.border(position, size, radius, pal.Text, app.Alpha.Btn * shown * (0.07 + 0.05 * hover), 3, 1)
-            local color = Color.lerp(Color.lerp(pal.Sub, pal.Text, 0.4), pal.Text, hover)
-            local labelX = if hasInvite then navX + 44 else edgeX
-            local label = clipped(address, labelSize, (navX + navW - 16 - labelX) * app.Unit)
-            if hasInvite then
-                local at = Vector2.new(math.floor(app:pos(navX + 26, 0).X + 0.5), math.floor(middleY + 0.5))
-                if not lucide(app, "discord", at, 16, color, text, 6) then
-                    Painter.text("D", at, labelSize, color, text, 6, true, true, Painter.bold())
-                end
-            end
-            Painter.text(label, Vector2.new(math.floor(app:pos(labelX, 0).X + 0.5), math.floor(middleY + 0.5)), labelSize, color, text, 6, false, true)
-            Painter.scope(nil)
-            if hasInvite and live and not overlay then
-                Hits.add({ key = key, position = position, size = size, click = function()
-                    app:rememberClick(position, size, key)
-                    Discord.join(invite)
-                    app:openPopup("discord")
-                end })
-                tip(app, key, "Join the Discord", position + Vector2.new(size.X / 2, 0))
-            end
-        end
-
-        local version = tostring(options.Version or "")
-        if version ~= "" then
-            Painter.scope("set:version")
-            Painter.text((if string.sub(version, 1, 1) == "v" then "" else "v") .. version, whole(app:pos(edgeX, versionY)), tagSize, pal.Sub, text * 0.6, 6, false, true)
-            Painter.scope(nil)
-        end
     end
 
     local cx = px + SET_NAV + 28
-    local cw = pw - SET_NAV - 28 - 22
+    local cw = pw - SET_NAV - 28 - 18
     local reveal = Motion.glide(if state.AnimationsEnabled then math.clamp(set.Reveal, 0, 1) else 1)
     local fade = set.Alpha * math.min(1, reveal * 1.4)
+    local slid = Vector2.new((1 - reveal) * 14 * (set.Dir or 1) * app.Scale, 0)
+    local about: string? = tab.subtitle
     Painter.scope("set:title")
-    Painter.text(tab.label, whole(app:pos(cx, py + 34) + Vector2.new((1 - reveal) * 14 * (set.Dir or 1) * app.Scale, 0)), math.floor(21 * app.TextScale + 0.5), pal.Text, text * fade, 6, false, true, Painter.bold())
+    Painter.text(tab.label, whole(app:pos(cx + 6, py + 26) + slid), math.floor(19 * app.TextScale + 0.5), pal.Text, text * fade, 6, false, true, Painter.bold())
+    if about then
+        Painter.text(about, whole(app:pos(cx + 6, py + 45) + slid), math.max(MIN_TEXT, math.floor(11.5 * app.TextScale + 0.5)), pal.Sub, text * fade, 6, false, true)
+    end
     Painter.scope(nil)
     do
         local key = "set:close"
         local box = 24
         Painter.scope(key)
-        local at, boxSize = controlButton(app, key, app:pos(px + pw - 16 - box, py + 16), box, "close", app.HoverKey == key and live and not overlay, 1, 2, 6)
+        local at, boxSize = controlButton(app, key, app:pos(px + pw - 20 - box, py + 20), box, "close", app.HoverKey == key and live and not overlay, 1, 2, 6)
         Painter.scope(nil)
         if live and not overlay then
             local pad = app:size(4, 4)
@@ -7319,9 +8023,51 @@ function Chrome.drawSettings(app: App, now: number)
             end })
         end
     end
-    local y = py + 34 + 20
+    do
+        local options = app.Options
+        local small = math.max(MIN_TEXT, math.floor(11 * app.TextScale + 0.5))
+        local footY = math.floor(app:pos(0, py + ph - 16).Y + 0.5)
+        local edge = app:pos(px + pw - 20, 0).X
+        local version = tostring(options.Version or "")
+        if version ~= "" then
+            version = (if string.sub(version, 1, 1) == "v" then "" else "v") .. version
+            local wide = Painter.textWidth(version, small)
+            Painter.scope("set:version")
+            Painter.text(version, Vector2.new(math.floor(edge - wide + 0.5), footY), small, pal.Sub, text * 0.65, 12, false, true)
+            Painter.scope(nil)
+            edge -= wide + 14 * app.Unit
+        end
+        local invite = tostring(options.Discord or "")
+        if invite ~= "" then
+            local address = (string.gsub(string.gsub(invite, "^https?://", ""), "^www%.", ""))
+            local key = "set:discord"
+            local hovered = live and not overlay and app.HoverKey == key
+            local hover = ease(app, key, if hovered then 1 else 0, 16 * Motion.speed(state))
+            local color = Color.lerp(pal.Sub, pal.Text, hover)
+            local wide = Painter.textWidth(address, small)
+            local textX = math.floor(edge - wide + 0.5)
+            local iconX = math.floor(textX - 14 * app.Unit + 0.5)
+            local spot = Vector2.new(iconX - 11 * app.Unit, footY - 11 * app.Unit)
+            local area = Vector2.new(edge - spot.X + 4 * app.Unit, 22 * app.Unit)
+            Painter.scope(key)
+            if not lucide(app, "discord", Vector2.new(iconX, footY), 14, color, text, 12) then
+                Painter.text("D", Vector2.new(iconX, footY), small, color, text, 12, true, true, Painter.bold())
+            end
+            Painter.text(address, Vector2.new(textX, footY), small, color, text, 12, false, true)
+            Painter.scope(nil)
+            if live and not overlay then
+                Hits.add({ key = key, position = spot, size = area, click = function()
+                    app:rememberClick(spot, area, key)
+                    Discord.join(invite)
+                    app:openPopup("discord")
+                end })
+                tip(app, key, "Join the Discord", Vector2.new(spot.X + area.X / 2, spot.Y))
+            end
+        end
+    end
+    local y = py + 60
     if #tab.sections > 1 then
-        local labels: { string } = tab.SegLabels
+        local labels: any = tab.SegLabels
         if not labels or #labels ~= #tab.sections then
             labels = {}
             for number, entry in tab.sections do
@@ -7330,7 +8076,8 @@ function Chrome.drawSettings(app: App, now: number)
             tab.SegLabels = labels
         end
         local picked = set.NextSection or index
-        chipRow(app, "set:seg:" .. tab.name, cx, y, cw - 10, labels, picked, if set.NextSection or set.SectionSwap then 1 else math.min(1, reveal * 1.4), function(number: number)
+        y += 6
+        chipRow(app, "set:seg:" .. tab.name, cx, y, cw - 2, labels, picked, if set.NextSection or set.SectionSwap then 1 else math.min(1, reveal * 1.4), function(number: number)
             if number == picked then
                 return
             end
@@ -7343,14 +8090,25 @@ function Chrome.drawSettings(app: App, now: number)
         end)
         y += CHIP_H + HEAD_GAP
     end
-    local bottom = py + ph - 18
+    local bottom = py + ph - 32
 
     local saved = { state.TabAlpha, state.TabReveal, state.TabSlideDirection, app.SearchText }
     state.TabAlpha, state.TabReveal, state.TabSlideDirection, app.SearchText = set.Alpha, set.Reveal, set.Dir or 1, ""
-    Layout.draw(app, section, cx, y + 4, cw - 10, bottom)
+    Layout.draw(app, section, cx, y + 4, cw - 2, bottom)
     state.TabAlpha, state.TabReveal, state.TabSlideDirection, app.SearchText = saved[1], saved[2], saved[3], saved[4]
     Painter.unclip()
     Hits.setClip(nil, nil)
+    local cell = app.PageScroll and app.PageScroll[section]
+    local scrolls = if cell and cell.Max then math.clamp(cell.Need or 0, 0, 1) else 0
+    local above = if scrolls > 0 then scrolls * math.clamp(cell.Pos / 20, 0, 1) else 0
+    local below = if scrolls > 0 then scrolls * math.clamp((cell.Max - cell.Pos) / 20, 0, 1) else 0
+    local fadeSize = app:size(cw + 1, 22)
+    Painter.scope("set:fadetop")
+    Painter.fade(app:pos(cx - 2, y + 4), fadeSize, body, 1, 0, 90, shown * above, 9, 0)
+    Painter.scope("set:fadebottom")
+    Painter.fade(app:pos(cx - 2, bottom - 22), fadeSize, body, 0, 1, 90, shown * below, 9, 0)
+    Painter.scope(nil)
+    drawTip(app)
 
     app.Alpha.UI, app.Alpha.Text, app.Alpha.Btn, app.Alpha.Frame = baseAlpha[1], baseAlpha[2], baseAlpha[3], baseAlpha[4]
     app.Modal = priorModal
@@ -7767,8 +8525,19 @@ function Discord.join(invite: string)
         return
     end
     task.spawn(function()
-        local http = game:GetService("HttpService")
-        local body = http:JSONEncode({ cmd = "INVITE_BROWSER", args = { code = code }, nonce = http:GenerateGUID(false) })
+        local made, body = pcall(function()
+            local http = game:GetService("HttpService")
+            local made, nonce = pcall(function()
+                return http:GenerateGUID(false)
+            end)
+            if not made or type(nonce) ~= "string" then
+                nonce = tostring(os.clock()) .. tostring(math.random(1000000000))
+            end
+            return http:JSONEncode({ cmd = "INVITE_BROWSER", args = { code = code }, nonce = nonce })
+        end)
+        if not made then
+            return
+        end
         for port = FIRST_PORT, LAST_PORT do
             local ok, response = pcall(function()
                 return request({
@@ -7806,7 +8575,9 @@ local MAX_PHASE_STEP = 0.10
 local function snapBox(position: Vector2, size: Vector2): (Vector2, Vector2)
     local left, top = math.floor(position.X + 0.5), math.floor(position.Y + 0.5)
     local right, bottom = math.floor(position.X + size.X + 0.5), math.floor(position.Y + size.Y + 0.5)
-    return Vector2.new(left, top), Vector2.new(right - left, bottom - top)
+    local at = Vector2.new(left, top)
+    local box = Vector2.new(right - left, bottom - top)
+    return at, box
 end
 
 local function advancePhase(state: State, name: string, now: number, perimeter: number, speed: number, offset: number): number
@@ -8457,9 +9228,6 @@ function Farm.draw(app: App, now: number)
     local function at(x: number, y: number): Vector2
         return origin + Vector2.new(math.floor(x * unit + 0.5), math.floor(y * unit + 0.5 + lift))
     end
-    local function px(value: number): Vector2
-        return Vector2.new(value, value) * unit
-    end
     local function font(value: number): number
         return math.max(MIN_FONT, math.ceil(value * app.FarmTextScale * fitScale - 0.001))
     end
@@ -8559,9 +9327,9 @@ function Farm.draw(app: App, now: number)
         local fade = entry(6 + index) * (widget.Fade or 1)
         local title = tostring(widget.Title)
         seen[title] = (seen[title] or 0) + 1
-        local key = "farm:w:" .. title .. ":" .. seen[title]
-        local slideX = ease(app, key .. ":x", item.X, 12)
-        local slideY = ease(app, key .. ":y", item.Y, 12)
+        local slide = "farm:w:" .. title .. ":" .. seen[title]
+        local slideX = ease(app, slide .. ":x", item.X, 12)
+        local slideY = ease(app, slide .. ":y", item.Y, 12)
         local width, tall = item.W, item.H
         local left = math.floor(viewport.X / 2 + slideX * unit + 0.5)
         local topY = origin.Y + math.floor((height + WIDGET_TOP + slideY) * unit + 0.5 + (1 - fade) * 8 * unit)
@@ -8979,6 +9747,10 @@ export type Region = {
     wheel: ((delta: number) -> ())?,
 
     rightClick: (() -> ())?,
+
+    anchor: Vector2?,
+
+    nudge: ((direction: number) -> ())?,
 }
 
 local regions: { Region } = {}
@@ -9036,6 +9808,10 @@ function Hits.at(point: Vector2): Region?
         end
     end
     return nil
+end
+
+function Hits.list(): { Region }
+    return previous
 end
 
 function Hits.wheel(point: Vector2, delta: number): boolean
@@ -10560,8 +11336,6 @@ return Motion
 end
 modules["ui/opener"] = function(...)
 
-local import: (string) -> any = ...
-
 local Opener = {}
 
 local SIZE = 46
@@ -10694,6 +11468,7 @@ end
 modules["ui/overlay"] = function(...)
 
 local import: (string) -> any = ...
+local globals: typeof(require("../core/env")) = import("core/env")
 local Color: typeof(require("../core/color")) = import("core/color")
 local Motion: typeof(require("./motion")) = import("ui/motion")
 local Painter: typeof(require("./painter")) = import("ui/painter")
@@ -10707,7 +11482,6 @@ type App = { [string]: any }
 
 local Z_BODY, Z_TEXT = 40, 41
 local CLICK_SOUND = "rbxasset://sounds/switch.wav"
-local SEPARATOR = "  |  "
 
 local function stateOf(app: App): App
     local overlay: App? = app.OverlayState
@@ -10784,8 +11558,8 @@ local function watermark(app: App, overlay: App, rawDt: number)
     local clockWidth = Painter.textWidth("00:00", size)
     local buttonSpace = if invite then gap + button else 0
     local divider = gap * 2 + 1
-    local goal = padLeft + padRight + logoSpace + titleWidth + divider + versionWidth + divider + slotFps + unitFps + divider + slotMs + unitMs + divider + clockWidth + buttonSpace
-    overlay.Width = if overlay.Width < 1 then goal else Motion.ease(state, overlay.Width, goal, app.Dt, 10)
+    local wide = padLeft + padRight + logoSpace + titleWidth + divider + versionWidth + divider + slotFps + unitFps + divider + slotMs + unitMs + divider + clockWidth + buttonSpace
+    overlay.Width = if overlay.Width < 1 then wide else Motion.ease(state, overlay.Width, wide, app.Dt, 10)
 
     local viewport: Vector2 = app.Viewport
     local home = Vector2.new(16 * unit, 16 * unit)
@@ -10816,10 +11590,10 @@ local function watermark(app: App, overlay: App, rawDt: number)
     overlay.FarmMix = Motion.ease(state, overlay.FarmMix or 0, if app.FarmOn == true and app.FarmBox ~= nil then 1 else 0, app.Dt, 7)
     local farm = app.FarmBox
     if farm ~= nil and overlay.FarmMix > 0.002 then
-        local goal = Vector2.new(farm[1].X + farm[2].X / 2 - box.X / 2, math.max(6 * unit, farm[1].Y - height - 10 * unit))
+        local spot = Vector2.new(farm[1].X + farm[2].X / 2 - box.X / 2, math.max(6 * unit, farm[1].Y - height - 10 * unit))
         local ramp = math.clamp(overlay.FarmMix, 0, 1)
         local mix = ramp * ramp * (3 - 2 * ramp)
-        place = place:Lerp(goal, mix)
+        place = place:Lerp(spot, mix)
     end
     overlay.Hover = Motion.ease(state, overlay.Hover, if overButton then 1 else 0, app.Dt, 14)
     local at = Vector2.new(place.X, place.Y - 6 * (1 - alpha) * unit)
@@ -11020,7 +11794,7 @@ function Overlay.click(app: App)
         if not sound then
             sound = Instance.new("Sound")
             sound.Name = "OkloClick"
-            sound.SoundId = tostring(getgenv().OkloUIClickSound or CLICK_SOUND)
+            sound.SoundId = tostring(globals().OkloUIClickSound or CLICK_SOUND)
             sound.Volume = 0.45
             sound.Parent = game:GetService("SoundService")
             overlay.Sound = sound
@@ -11067,7 +11841,9 @@ local function clamp01(value: number): number
 end
 
 local function fullScreen(): (Vector2, Vector2)
-    return Vector2.new(-10, -10), Vector2.new(100000, 100000)
+    local at = Vector2.new(-10, -10)
+    local box = Vector2.new(100000, 100000)
+    return at, box
 end
 
 function Overlays.drawDropdown(app: App)
@@ -11199,10 +11975,8 @@ function Overlays.isDefault(app: App): boolean
 end
 
 local function popupColor(app: App): Color3
-    if Overlays.isDefault(app) then
-        return Color.lerp(Color.lerp(app.Pal.Main, app.Pal.Panel, 0.55), app.Pal.Accent, 0.015)
-    end
-    return Color.lerp(app.Pal.Main, app.Pal.Accent, 0.07)
+    local pal = app.Pal
+    return Color.lerp(Color.lerp(pal.Main, pal.Accent, 0.07), Color.lerp(Color.lerp(pal.Main, pal.Panel, 0.55), pal.Accent, 0.015), pal.Plain or 0)
 end
 
 function Overlays.drawPopup(app: App, now: number)
@@ -11316,242 +12090,281 @@ modules["ui/pages"] = function(...)
 
 local import: (string) -> any = ...
 local Builder: typeof(require("./builder")) = import("ui/builder")
-local Theme: typeof(require("../core/theme")) = import("core/theme")
+local Gamepad: typeof(require("../input/gamepad")) = import("input/gamepad")
 
 local Pages = {}
 
 type Map = { [string]: any }
 type Window = { [string]: any }
 
-local CUSTOM_GROUP = "UI"
 local SETTINGS_GROUP = "Settings"
 local function performanceOff(window: Window): boolean
     return window.State.HighPerformanceMode == true
 end
 
-local function transparencyLocked(window: Window): boolean
+local function seeThroughLocked(window: Window): boolean
     return performanceOff(window) or not window.State.Transparent
 end
 
-local function headline(section: Map, text: string)
-    section:label({ Text = text, Size = 11, Bold = true, Height = 36, Offset = 0, Accent = true })
+local function page(window: Window, name: string, about: string): Map
+    local tab = Builder.newTab(window, name, { Group = SETTINGS_GROUP })
+    tab.Spec.subtitle = about
+    return tab:section(string.upper(name))
+end
+
+local function toggle(title: string, text: string, key: string, disabled: any?): Map
+    return { Title = title, Text = text, Disabled = disabled, Controls = { { Type = "Toggle", StateKey = key } } }
+end
+
+local function button(title: string, text: string, label: any, run: () -> (), keywords: string?): Map
+    return { Title = title, Text = text, Keywords = keywords, Controls = { { Type = "Button", Label = label, Callback = run } } }
 end
 
 local function customization(window: Window)
-    local tab = Builder.newTab(window, "Customization", { Group = SETTINGS_GROUP })
-    local look = tab:section("APPEARANCE")
-    headline(look, "APPEARANCE")
-    look:add({
-        Type = "Button",
-        Name = "Themes",
-        Label = function(target: Window): string
-            return "Themes: " .. tostring(target.State.ThemeName)
-        end,
-        Callback = function()
-            window:togglePopup("themes")
-        end,
-    })
-    look:add({ Type = "Toggle", Name = "Transparent", StateKey = "Transparent", Disabled = performanceOff })
-    look:add({ Type = "Slider", Name = "UI Transparency", StateKey = "UITrans", Min = 0, Max = 1, Float = true, Disabled = transparencyLocked })
-    local motion = look
-    headline(motion, "MOTION")
-    motion:add({ Type = "Slider", Name = "UI Scale", StateKey = "UIScale", Min = 0.50, Max = 1.50, Float = true })
-    motion:add({ Type = "Slider", Name = "Animation Speed", StateKey = "AnimationIntensity", Min = 0.25, Max = 1.50, Float = true })
-    motion:add({ Type = "Toggle", Name = "Smooth Pages", StateKey = "AnimationsEnabled" })
-    motion:add({ Type = "Toggle", Name = "Reduce Motion", StateKey = "ReduceMotion" })
-    motion:add({ Type = "Toggle", Name = "Outline Animation", StateKey = "PremiumEffects", Bindable = false })
-    motion:add({ Type = "Toggle", Name = "Compact Sidebar", StateKey = "CompactSidebar", Bindable = false })
-    local shape = look
-    headline(shape, "SHAPE")
-    shape:add({ Type = "Slider", Name = "Corner Roundness", StateKey = "Roundness", Min = 0, Max = 0.6, Float = true })
-    shape:add({ Type = "Slider", Name = "Toggle Roundness", StateKey = "ToggleRoundness", Min = 0, Max = 0.5, Float = true })
-    shape:button({
-        Name = "Reset Settings",
-        Callback = function()
-            window:resetAppearance()
-        end,
+    local section = page(window, "Customization", "Make the menu look how you like")
+    section:list({
+        Title = "LOOK",
+        Items = {
+            button("Theme", "Colors of the whole menu", function(target: Window): string
+                return tostring(target.State.ThemeName)
+            end, function()
+                window:togglePopup("themes")
+            end, "color appearance"),
+            { Title = "Menu Size", Text = "Bigger or smaller", Keywords = "scale", Controls = { { Type = "Slider", StateKey = "UIScale", Min = 0.50, Max = 1.50, Float = true } } },
+            toggle("UI Opacity", "Show the game behind the menu", "Transparent", performanceOff),
+            { Title = "UI Opacity Amount", Text = "How solid the menu is", Keywords = "transparency see through", Disabled = seeThroughLocked, Controls = { { Type = "Slider", StateKey = "UITrans", Min = 0, Max = 1, Float = true } } },
+            toggle("Less Motion", "UI will have less animated areas", "ReduceMotion"),
+            button("Reset to Defaults", "This will reset colors, size and all visuals back to default", "Reset", function()
+                window:resetAppearance()
+            end),
+        },
     })
 end
 
-local function keybindLabel(window: Window): string
+local function keyName(window: Window): string
     if window.Focus == window.CAPTURE_PREFIX .. "Keybind" then
-        return "Press Any..."
+        return "Press a key"
     end
-    return "UI Keybind: " .. tostring(window.State.Keybind)
+    local key = tostring(window.State.Keybind)
+    return Gamepad.name(key) or key
 end
 
 local MAX_LISTED = 8
 
-local function bindCell(window: Window, index: number): Map
+local function boundRow(window: Window, index: number): Map
+    local function entry(): Map?
+        return window:boundOptions()[index]
+    end
     return {
-        Type = "BindRow",
-        Index = index,
-        Show = function()
-            return #window:boundOptions() >= index
+        Title = function(): string
+            local found = entry()
+            return if found then tostring(found.Name) else ""
         end,
+        Show = function()
+            return entry() ~= nil
+        end,
+        Controls = {
+            {
+                Type = "Button",
+                Name = "Keybind " .. index,
+                Label = function(): string
+                    local found = entry()
+                    if not found then
+                        return ""
+                    end
+                    return if window.Focus == window.CAPTURE_PREFIX .. found.Flag then "Press a key" else window:shortKey(found.Key)
+                end,
+                Callback = function()
+                    local found = entry()
+                    if found then
+                        window:beginBindCapture(found.Flag)
+                    end
+                end,
+            },
+        },
     }
 end
 
-local function keybinds(window: Window)
-    local tab = Builder.newTab(window, "General", { Group = SETTINGS_GROUP })
-    local compact = window.M.Height < 460
-    local behavior = tab:section("WINDOW")
-    headline(behavior, "WINDOW")
-    behavior:pair(
-        { Type = "Toggle", Name = "Watermark", StateKey = "WatermarkEnabled", NoStack = compact },
-        { Type = "Toggle", Name = "Click Sound", StateKey = "ClickSound" }
-    )
-    behavior:pair(
-        { Type = "Toggle", Name = "Lock Position", StateKey = "LockPosition", NoStack = compact },
-        { Type = "Toggle", Name = "Remember Tab", StateKey = "RememberTab" }
-    )
-    behavior:pair(
-        { Type = "Toggle", Name = "Notifications", StateKey = "ToggleNotifications", NoStack = compact },
-        { Type = "Toggle", Name = "Start Hidden", StateKey = "StartHidden" }
-    )
-    behavior:pair(
-        { Type = "Toggle", Name = "Faster Loader", StateKey = "FasterLoader", NoStack = compact },
-        { Type = "Toggle", Name = "Reload On Teleport", StateKey = "AutoReload" }
-    )
-    behavior:button({
-        Name = "Reset Window Position/Size",
-        Callback = function()
-            window:resetWindow()
-        end,
+local function general(window: Window)
+    local section = page(window, "General", "How the menu behaves")
+    section:list({
+        Title = "MENU",
+        Items = {
+            button("Menu Key", "Opens and closes the menu", keyName, function()
+                window:beginCapture(window.CAPTURE_PREFIX .. "Keybind", function(key: string)
+                    window.State.Keybind = key
+                end)
+            end, "keybind hide show"),
+            toggle("Notifications", "Small pop ups when things change", "ToggleNotifications"),
+            toggle("Watermark", "The name tag on your screen", "WatermarkEnabled"),
+            button("Menu Place", "Put the menu back in the middle", "Reset", function()
+                window:resetWindow()
+            end, "reset window position size"),
+        },
     })
-
-    local section = behavior
-    headline(section, "KEYBINDS")
-    section:button({
-        Name = "UI Keybind",
-        Label = keybindLabel,
-        Callback = function()
-            window:beginCapture(window.CAPTURE_PREFIX .. "Keybind", function(key: string)
-                window.State.Keybind = key
-            end)
-        end,
+    section:list({
+        Title = "START UP",
+        Items = {
+            toggle("Start Hidden", "Runs with the menu closed", "StartHidden"),
+            toggle("Auto Reload", "Runs again after you switch servers", "AutoReload"),
+            toggle("Fast Loader", "Skips the loading animation", "FasterLoader"),
+        },
     })
-    local clear = {
-        Type = "Button",
-        Name = "Clear Option Binds",
-        Callback = function()
-            window:clearBinds()
-        end,
-    }
-    section:button(clear)
-    section:label({
-        Text = "No option has a keybind yet",
-        Height = 19,
-        Show = function()
-            return #window:boundOptions() == 0
-        end,
-    })
-    for first = 1, MAX_LISTED, 2 do
-        section:pair(bindCell(window, first), bindCell(window, first + 1))
+    local function anyBound(): boolean
+        return #window:boundOptions() > 0
     end
-    section:label({
-        Height = 19,
+    local binds: { Map } = {
+        {
+            Title = "No keybinds yet",
+            Text = "Add one with the key box on an option",
+            Show = function()
+                return not anyBound()
+            end,
+        },
+    }
+    for index = 1, MAX_LISTED do
+        table.insert(binds, boundRow(window, index))
+    end
+    table.insert(binds, {
+        Title = function(): string
+            return "+" .. tostring(#window:boundOptions() - MAX_LISTED) .. " more with a keybind"
+        end,
         Show = function()
             return #window:boundOptions() > MAX_LISTED
         end,
-        Label = function()
-            return "+" .. tostring(#window:boundOptions() - MAX_LISTED) .. " more with a keybind"
-        end,
     })
+    table.insert(binds, {
+        Title = "All Keybinds",
+        Text = "Remove every option keybind",
+        Show = anyBound,
+        Controls = {
+            {
+                Type = "Button",
+                Name = "Clear All Keybinds",
+                Label = "Clear",
+                Callback = function()
+                    window:clearBinds()
+                end,
+            },
+        },
+    })
+    section:list({ Title = "KEYBINDS", Items = binds })
 end
-
 
 local function setDefault(window: Window)
     window.Config:setDefault(tostring(window.State.DefaultConfigName), tostring(window.State.AutoLoadScope))
 end
 
 local function config(window: Window)
-    local tab = Builder.newTab(window, "Config", { Group = SETTINGS_GROUP })
-    local section = tab:section("CONFIGS")
-    headline(section, "CONFIGS")
+    local section = page(window, "Config", "Save and share your settings")
     local files = window.Config
-    section:input({ Name = "Config Name...", StateKey = "ConfigName", MaxLength = 32 })
-    section:button({
-        Name = "Save Config",
-        Callback = function()
-            window:saveConfig(window.State.ConfigName)
-        end,
-    })
-    local loadSection = section
-    loadSection:dropdown({
-        Name = "Select Config",
-        StateKey = "SelectedConfig",
-        Values = function()
-            return files:list()
-        end,
-    })
-    local load = {
-        Type = "Button",
-        Name = "Load Config",
-        Callback = function()
-            window:loadConfig(window.State.SelectedConfig, false)
-        end,
-    }
-    local delete = {
-        Type = "Button",
-        Name = "Delete Config",
-        Callback = function()
-            if window.State.SelectedConfig ~= "None" then
-                window:togglePopup("deleteConfig")
-            end
-        end,
-    }
-    load.NoStack, delete.NoStack = true, true
-    loadSection:pair(load, delete)
-    local compact = window.M.Height < 460
-    local auto = section
-    headline(auto, "AUTO & SHARE")
-    auto:dropdown({
-        Name = "Auto Load",
-        StateKey = "DefaultConfigName",
-        Values = function()
-            return files:listWithNone()
-        end,
-        Callback = function()
-            setDefault(window)
-        end,
-    })
-    auto:dropdown({
-        Name = "Auto Load For",
-        StateKey = "AutoLoadScope",
-        Values = { "All Games", "This Game" },
-        Callback = function()
-            setDefault(window)
-        end,
-    })
-    local share = auto
-    share:pair({
-        Type = "Button",
-        Name = "Copy Config Code",
-        NoStack = compact,
-        Callback = function()
-            window:copyConfigCode()
-        end,
-    }, {
-        Type = "Button",
-        Name = "Import Config Code",
-        Callback = function()
-            window:importConfigCode()
-        end,
-    })
-    share:label({
-        Size = 11,
-        Height = 19,
-        Label = function()
-            local note: string = window.State.ShareNote
-            return if note ~= "" then note else "Copy or paste a config code with the buttons above"
-        end,
+    local function remember()
+        setDefault(window)
+    end
+    section:list({
+        Title = "CONFIGS",
+        Items = {
+            {
+                Title = "New Config",
+                Text = "Save your setup",
+                Keywords = "config create save",
+                Controls = {
+                    { Type = "Input", Name = "Type a name", StateKey = "ConfigName", MaxLength = 32 },
+                    {
+                        Type = "Button",
+                        Name = "Save Config",
+                        Label = "Save",
+                        Callback = function()
+                            window:saveConfig(window.State.ConfigName)
+                        end,
+                    },
+                },
+            },
+            {
+                Title = "Saved",
+                Text = "Load or delete one",
+                Keywords = "config load delete select",
+                Controls = {
+                    {
+                        Type = "Dropdown",
+                        Name = "Select Config",
+                        StateKey = "SelectedConfig",
+                        Values = function()
+                            return files:list()
+                        end,
+                    },
+                    {
+                        Type = "Button",
+                        Name = "Load Config",
+                        Label = "Load",
+                        Callback = function()
+                            window:loadConfig(window.State.SelectedConfig, false)
+                        end,
+                    },
+                    {
+                        Type = "Button",
+                        Name = "Delete Config",
+                        Label = "Delete",
+                        Callback = function()
+                            if window.State.SelectedConfig ~= "None" then
+                                window:togglePopup("deleteConfig")
+                            end
+                        end,
+                    },
+                },
+            },
+            {
+                Title = "Load On Start",
+                Text = "Loads this one by itself",
+                Keywords = "default config auto",
+                Controls = {
+                    {
+                        Type = "Dropdown",
+                        Name = "Auto Load",
+                        StateKey = "DefaultConfigName",
+                        Values = function()
+                            return files:listWithNone()
+                        end,
+                        Callback = remember,
+                    },
+                },
+            },
+            {
+                Title = "Use It For",
+                Text = "Where it loads",
+                Keywords = "default config scope",
+                Controls = { { Type = "Dropdown", Name = "Auto Load For", StateKey = "AutoLoadScope", Values = { "All Games", "This Game" }, Callback = remember } },
+            },
+            {
+                Title = "Share",
+                Text = "Trade setups with a code",
+                Keywords = "config share copy import code",
+                Controls = {
+                    {
+                        Type = "Button",
+                        Name = "Copy Config Code",
+                        Label = "Copy",
+                        Callback = function()
+                            window:copyConfigCode()
+                        end,
+                    },
+                    {
+                        Type = "Button",
+                        Name = "Import Config Code",
+                        Label = "Import",
+                        Callback = function()
+                            window:importConfigCode()
+                        end,
+                    },
+                },
+            },
+        },
     })
 end
 
 function Pages.install(window: Window)
     customization(window)
-    keybinds(window)
+    general(window)
     config(window)
 end
 
@@ -11560,6 +12373,7 @@ end
 modules["ui/painter"] = function(...)
 
 local import: (string) -> any = ...
+local globals: typeof(require("../core/env")) = import("core/env")
 local Draw: typeof(require("../render/draw")) = import("render/draw")
 local Fonts: typeof(require("./fonts")) = import("ui/fonts")
 
@@ -11843,7 +12657,7 @@ function Painter.outline(position: Vector2, size: Vector2, radius: number, color
         node = Draw.outline()
         current.outlines[index] = node
     end
-    if string.find(tostring(getgenv().OkloUISkip), "outline", 1, true) ~= nil or alpha <= 0.004 or size.X < 4 or size.Y < 4 then
+    if string.find(tostring(globals().OkloUISkip), "outline", 1, true) ~= nil or alpha <= 0.004 or size.X < 4 or size.Y < 4 then
         node:show(false)
         return
     end
@@ -11979,6 +12793,7 @@ export type Colors = {
     Light: number,
     Pick: number,
     Well: Color3,
+    Plain: number,
 }
 
 
@@ -12026,7 +12841,7 @@ function Palette.glide(state: { [string]: any }, colorKeys: { [string]: boolean 
 end
 
 function Palette.compute(state: { [string]: any }, dt: number): Colors
-    state.LightAlpha = Motion.ease(state, state.LightAlpha or (if state.LightMode then 1 else 0), if state.LightMode then 1 else 0, dt, 4.5)
+    state.LightAlpha = Motion.ease(state, state.LightAlpha or (if state.LightMode then 1 else 0), if state.LightMode then 1 else 0, dt, 9)
     local light: number = state.LightAlpha
 
     local main: Color3 = state.MainCol
@@ -12097,6 +12912,7 @@ function Palette.compute(state: { [string]: any }, dt: number): Colors
         Light = light,
         Pick = pick,
         Well = Color.lerp(Color.lerp(panel, main, if pure then 1 else 0.35), set.Main, light),
+        Plain = if presetOf.Name == "Default" and state.ThemeName ~= "Custom" then 1 else 0,
     }
 
     local shown: Colors? = state.PaletteShown
@@ -12114,6 +12930,7 @@ function Palette.compute(state: { [string]: any }, dt: number): Colors
     shown.AccentText = Color.lerp(shown.AccentText, target.AccentText, factor)
     shown.Accent = target.Accent
     shown.Light = light
+    shown.Plain += (target.Plain - shown.Plain) * factor
     shown.Well = Color.lerp(shown.Well, target.Well, factor)
     shown.Pick = Color.lerp(Color3.new(shown.Pick, 0, 0), Color3.new(target.Pick, 0, 0), factor).R
     return shown
@@ -12506,6 +13323,7 @@ local Color: typeof(require("../../core/color")) = import("core/color")
 
 local Discord: typeof(require("../discord")) = import("ui/discord")
 local Fonts: typeof(require("../fonts")) = import("ui/fonts")
+local Gamepad: typeof(require("../../input/gamepad")) = import("input/gamepad")
 local Hits: typeof(require("../hits")) = import("ui/hits")
 local Kit: typeof(require("./kit")) = import("ui/popups/kit")
 local Logo: typeof(require("../logo")) = import("ui/logo")
@@ -12604,8 +13422,8 @@ end
 
 local THEME_ROWS = 4
 local THEME_COLUMNS = 2
-local THEME_WIDTH = 460
-local THEME_CARD = 62
+local THEME_WIDTH = 500
+local THEME_CARD = 76
 local THEME_GAP = GAP
 local THEME_CYCLE = 7
 
@@ -12616,7 +13434,8 @@ local function themeEntries(): { { [string]: any } }
         if preset then
             local animated = type(preset.Cycle) == "table" and #preset.Cycle >= 2
             local paper: { [string]: Color3 }? = if name == "Light" then preset.Light else nil
-            table.insert(entries, { Name = preset.Name, Main = if paper then paper.Main else preset.Main, Panel = if paper then paper.Panel else preset.Panel, Accent = if paper then paper.Text else preset.Accent, Cycle = if animated then preset.Cycle else nil, Tag = if animated then "Animated" else "Still", Live = animated })
+            local base: any = paper or preset
+            table.insert(entries, { Name = preset.Name, Main = base.Main, Panel = base.Panel, Text = base.Text, Sub = base.Sub, Accent = if paper then paper.Text else preset.Accent, Cycle = if animated then preset.Cycle else nil })
         end
     end
     return entries
@@ -12630,39 +13449,45 @@ local function themeSky(cycle: { Color3 }, offset: number): Color3
 end
 
 local function themeCard(app: App, kit: any, entry: { [string]: any }, x: number, y: number, width: number, number: number)
-    local pal = app.Pal
     local name: string = entry.Name
     local key = "themes:" .. name
     local selected = app.State.ThemeName == name
     local hover = kit:ease(key .. ":hover", if kit:hovered(key) then 1 else 0, 16)
     local lit = kit:ease(key .. ":active", if selected then 1 else 0, 14)
     local height = THEME_CARD
-    local body = Color.lerp(Color.lerp(pal.Main, pal.Panel, 0.30), pal.Accent, 0.13 * hover)
-    kit:rect(x, y, width, height, body, 1, 14)
-    kit:border(x + 1.5, y + 1.5, width - 3, height - 3, 12.5, pal.Accent, lit, 1.5)
-
-    local preview = height - 18
-    local px, py = x + 9, y + 9
-    local accent: Color3 = entry.Accent
+    local text: Color3, accent: Color3 = entry.Text, entry.Accent
     local cycle: { Color3 }? = entry.Cycle
-    kit:rect(px, py, preview, preview, if cycle then themeSky(cycle, number * 0.7) else entry.Main, 1, 10)
-    kit:rect(px + 5, py + preview * 0.42, preview - 10, preview * 0.58 - 5, entry.Panel, 0.82, 6)
-    kit:rect(px + 5, py + 6, math.floor(preview * 0.42), 5, accent, 1, 2.5)
+    local body = Color.lerp(Color.lerp(entry.Main, entry.Panel, 0.6), text, 0.05 * hover)
+    kit:box(x, y, width, height, body, 1, 14)
+    kit:border(x + 1, y + 1, width - 2, height - 2, 13, text, 0.1 + 0.1 * hover, 1)
+    kit:border(x + 2, y + 2, width - 4, height - 4, 12, accent, lit, 2)
 
-    local textX = px + preview + 12
-    kit:text(name, textX, y + 22, 14, pal.Text, false, true)
-    local tag: string = entry.Tag
-    local live: boolean = entry.Live
-    local chipWidth = kit:measure(tag, 11) + 18
-    local chipColor = if live then Color.lerp(body, accent, 0.42) else Color.lerp(body, pal.Off, 0.9)
-    kit:rect(textX, y + 35, chipWidth, 19, chipColor, 1, 9)
-    kit:text(tag, textX + chipWidth / 2, y + 44.5, 11, if live then Color.lighten(accent, 0.7) else pal.Text, true, true)
-    if lit > 0.01 then
-        local label = "Selected"
-        local labelWidth = kit:measure(label, 9) + 8
-        kit:rect(x + width - labelWidth - 10, y + 38, labelWidth, 13, pal.Accent, lit, 6.5)
-        kit:text(label, x + width - labelWidth / 2 - 10, y + 44.5, 9, (if pal.Accent.R * 0.299 + pal.Accent.G * 0.587 + pal.Accent.B * 0.114 > 0.6 then Color3.fromRGB(20, 20, 24) else Color3.new(1, 1, 1)), true, true)
+    local preview = height - 20
+    local px, py = x + 10, y + 10
+    kit:box(px, py, preview, preview, if cycle then themeSky(cycle, number * 0.7) else Color.lerp(entry.Main, text, 0.05), 1, 10)
+    kit:border(px + 1, py + 1, preview - 2, preview - 2, 9, text, 0.12, 1)
+    kit:box(px + 6, py + preview * 0.43, preview - 12, preview * 0.57 - 6, entry.Panel, 0.85, 6)
+    kit:box(px + 6, py + 7, math.floor(preview * 0.42), 5, accent, 1, 2.5)
+
+    local textX = px + preview + 14
+    kit:text(name, textX, y + 26, 15, text, false, true)
+    local tag = if cycle then "Animated" else "Still"
+    local dots: { Color3 } = if cycle then { Color.lerp(cycle[1], accent, 0.35), Color.lerp(cycle[3] or cycle[2], accent, 0.65), accent } else { accent }
+    local marks = 8 + (#dots - 1) * 5
+    local tagWidth = 8 + marks + 6 + kit:measure(tag, 11) + 10
+    local tagY = y + 42
+    kit:box(textX, tagY, tagWidth, 20, Color.lerp(body, text, 0.09), 1, 10)
+    for index, color in dots do
+        local left = textX + 8 + (index - 1) * 5
+        kit:box(left - 1, tagY + 5, 10, 10, Color.lerp(body, text, 0.09), 1, 5)
+        kit:box(left, tagY + 6, 8, 8, color, 1, 4)
     end
+    kit:text(tag, textX + 8 + marks + 6, tagY + 10, 11, Color.lerp(entry.Sub, text, 0.6), false, true)
+
+    local side = Kit.SWITCH_H
+    local factor = kit.ScreenSize.X / kit.Width
+    local at = kit:p(x + width - side - 12, y + (height - side) / 2)
+    Kit.checkbox({ Panel = entry.Panel, Text = text, Accent = accent }, Vector2.new(math.round(at.X), math.round(at.Y)), math.round(side * factor), lit, 0, 0, 0, kit.Alpha * math.min(1, lit * 2), kit.ZControl, factor)
     kit:hit(key, x, y, width, height, function()
         app:chooseTheme(name)
     end)
@@ -12839,7 +13664,6 @@ local function logStep(app: App, notice: { [string]: any })
     local now = os.clock()
     if not logSeen or now - logLast > 0.5 then
         logSeen = true
-        local first = if notice.Groups then notice.Groups[1] else nil
         logOpen = notice.Open
         table.clear(logGrow)
         if logOpen then
@@ -13332,30 +14156,57 @@ Builtin.thanks = {
 local KEYBIND_TITLE = "Hide and show the menu"
 
 local function keybindLines(app: App): { string }
+    local pad = false
+    pcall(function()
+        pad = game:GetService("UserInputService").GamepadEnabled == true
+    end)
     if app.hasKeyboard() then
-        return { "Press " .. tostring(app:menuKey()) .. " to hide or show the menu" }
+        local lines = { "Press " .. tostring(app:menuKey()) .. " to hide or show the menu" }
+        if pad then
+            table.insert(lines, "or " .. (Gamepad.name("ButtonSelect") or "View") .. " on your controller")
+        end
+        return lines
+    end
+    if pad then
+        return { "Press " .. (Gamepad.name("ButtonSelect") or "View") .. " on your controller", "to hide or show the menu" }
     end
     return { "Tap the logo button to show the menu again", "after you hide it" }
 end
 
+local KEYBIND_WAIT = 7
+
 Builtin.keybind = {
     size = function(app: App)
-        return fitWidth(app, KEYBIND_TITLE, keybindLines(app), 340), fitHeight(#keybindLines(app) + 1, false)
+        return fitWidth(app, KEYBIND_TITLE, keybindLines(app), 340), fitHeight(#keybindLines(app) + 1, true)
     end,
     title = function()
         return ""
     end,
     locked = true,
     render = function(app: App, kit: any)
+        local pal = app.Pal
         local lines = keybindLines(app)
-        local function close()
+        local now = os.clock()
+        app.KeybindWaited = (app.KeybindWaited or 0) + math.min(now - (app.KeybindSeen or now), 0.1)
+        app.KeybindSeen = now
+        local left = math.ceil(KEYBIND_WAIT - app.KeybindWaited)
+        local ready = left <= 0
+        kit:title(KEYBIND_TITLE)
+        bodyLines(kit, lines)
+        kit:text("this will show only once", EDGE, TOP + #lines * LINE + LINE / 2, 11, pal.Disabled, false, true, 35)
+        kit:button("keybind:close", EDGE, kit.Height - EDGE - BUTTON, kit.Width - EDGE * 2, BUTTON, function()
+            if app.KeybindWaited < KEYBIND_WAIT then
+                return
+            end
             app:acknowledgeKeybind()
             app:closePopup()
-        end
-        kit:title(KEYBIND_TITLE)
-        kit:closeX(close)
-        bodyLines(kit, lines)
-        kit:text("this will show only once", EDGE, TOP + #lines * LINE + LINE / 2, 11, app.Pal.Disabled, false, true, 35)
+        end, {
+            label = if ready then "Close" else "Close in " .. tostring(left) .. "s",
+            disabled = not ready,
+            textColor = if ready then pal.Text else pal.Disabled,
+            base = if ready then nil else Color.lerp(pal.Panel, pal.Main, 0.6),
+            hoverMix = if ready then 1 else 0,
+        })
     end,
 }
 
@@ -13447,7 +14298,6 @@ modules["ui/popups/color"] = function(...)
 
 local import: (string) -> any = ...
 local Color: typeof(require("../../core/color")) = import("core/color")
-local Geometry: typeof(require("../geometry")) = import("ui/geometry")
 local Hits: typeof(require("../hits")) = import("ui/hits")
 local Kit: typeof(require("./kit")) = import("ui/popups/kit")
 local Motion: typeof(require("../motion")) = import("ui/motion")
@@ -13457,8 +14307,7 @@ type App = { [string]: any }
 
 local ColorPopup = {}
 
-local Z_OUTLINE, Z_BASE, Z_WHITE, Z_BLACK, Z_EDGE, Z_DOT = 28, 25, 26, 27, 29, 31
-local BAND = 2
+local Z_BASE, Z_BLACK, Z_EDGE = 25, 27, 29
 
 local EDGE, GAP, SECTION, BUTTON = Kit.EDGE, Kit.GAP, Kit.SECTION, Kit.BUTTON
 local WIDTH = 394
@@ -13488,130 +14337,6 @@ type Layout = {
     topEdge: Rect?,
 }
 
-local function mergeRows(spans: { { number }? }, rows: number): { Rect }
-    local result: { Rect } = {}
-    for y = 0, rows - 1 do
-        local span = spans[y + 1]
-        if span then
-            local last = result[#result]
-            if last and last.x == span[1] and last.w == span[2] - span[1] and last.y + last.h == y then
-                last.h += 1
-            else
-                result[#result + 1] = { x = span[1], y = y, w = span[2] - span[1], h = 1 }
-            end
-        end
-    end
-    return result
-end
-
-local function appendAll(target: { Rect }, source: { Rect })
-    for _, item in source do
-        target[#target + 1] = item
-    end
-end
-
-local function buildOutline(width: number, height: number, radius: number, border: number, innerW: number, innerH: number, innerRadius: number): { Rect }
-    local full: { { number }? } = {}
-    local left: { { number }? } = {}
-    local right: { { number }? } = {}
-    for y = 0, height - 1 do
-        local outerInset = math.ceil(Geometry.rowInset(y + 0.5, width, height, radius) + 0.001)
-        local outerX0 = math.clamp(outerInset, 0, width)
-        local outerX1 = math.clamp(width - outerInset, 0, width)
-        local innerY = y - border
-        if outerX1 > outerX0 then
-            if innerY < 0 or innerY >= innerH then
-                full[y + 1] = { outerX0, outerX1 }
-            else
-                local innerInset = math.ceil(Geometry.rowInset(innerY + 0.5, innerW, innerH, innerRadius) + 0.001)
-                local innerX0 = math.clamp(border + innerInset, outerX0, outerX1)
-                local innerX1 = math.clamp(border + innerW - innerInset, outerX0, outerX1)
-                if innerX0 > outerX0 then
-                    left[y + 1] = { outerX0, innerX0 }
-                end
-                if outerX1 > innerX1 then
-                    right[y + 1] = { innerX1, outerX1 }
-                end
-            end
-        end
-    end
-    local result = mergeRows(full, height)
-    appendAll(result, mergeRows(left, height))
-    appendAll(result, mergeRows(right, height))
-    return result
-end
-
-local layouts: { [string]: Layout } = {}
-
-local function buildLayout(kind: string, width: number, height: number, scale: number, baseRadius: number): Layout
-    local key = kind .. ":" .. width .. "x" .. height
-    local cached = layouts[key]
-    if cached then
-        return cached
-    end
-    table.clear(layouts)
-    local radius = math.clamp(math.floor(baseRadius * scale + 0.5), 0, math.floor(math.min(width, height) * 0.5))
-    local border = math.max(1, math.floor(scale + 0.5))
-    local innerW = math.max(1, width - border * 2)
-    local innerH = math.max(1, height - border * 2)
-    local innerRadius = math.clamp(radius - border, 0, math.floor(math.min(innerW, innerH) * 0.5))
-    local layout: Layout = {
-        key = key,
-        outline = buildOutline(width, height, radius, border, innerW, innerH, innerRadius),
-        base = {},
-        white = {},
-        black = {},
-        hue = {},
-        innerW = innerW,
-        innerH = innerH,
-        border = border,
-        radius = radius,
-        topEdge = nil,
-    }
-
-    local rowSpans: { { number }? } = {}
-    for y = 0, innerH - 1 do
-        local inset = math.ceil(Geometry.rowInset(y + 0.5, innerW, innerH, innerRadius) + 0.001)
-        local x0, x1 = math.clamp(inset, 0, innerW), math.clamp(innerW - inset, 0, innerW)
-        rowSpans[y + 1] = if x1 > x0 then { x0, x1 } else nil
-    end
-    if kind == "sv" then
-        layout.base = mergeRows(rowSpans, innerH)
-        for y = 0, innerH - 1, BAND do
-            local bandH = math.min(BAND, innerH - y)
-            local span = rowSpans[y + 1]
-            if span then
-                layout.black[#layout.black + 1] = { x = span[1], y = y, w = span[2] - span[1], h = bandH, t = math.clamp((y + bandH * 0.5) / innerH, 0, 1) }
-            end
-        end
-    end
-    local feather = math.max(3, math.floor(4 * scale + 0.5))
-    for x = 0, innerW - 1, BAND do
-        local bandW = math.min(BAND, innerW - x)
-        local center = x + bandW * 0.5
-        local inset = math.ceil(Geometry.columnInset(center, innerW, innerH, innerRadius) + 0.001)
-        local y0, y1 = math.clamp(inset, 0, innerH), math.clamp(innerH - inset, 0, innerH)
-        if y1 > y0 then
-            local band: Band = {
-                x = x, y = y0, w = bandW, h = y1 - y0,
-                t = if kind == "sv" then 1 - math.clamp((center + feather) / innerW, 0, 1) else math.clamp(center / innerW, 0, 1),
-            }
-            if kind == "sv" then
-                layout.white[#layout.white + 1] = band
-            else
-                layout.hue[#layout.hue + 1] = band
-            end
-        end
-    end
-    if kind == "sv" then
-        local span = rowSpans[1]
-        if span then
-            layout.topEdge = { x = span[1], y = 0, w = span[2] - span[1], h = border }
-        end
-    end
-    layouts[key] = layout
-    return layout
-end
 
 local Z_SHADOW, Z_RING, Z_FILL = 30, 31, 32
 local HANDLE_SPEED, GROW_SPEED = 26, 16
@@ -13648,14 +14373,7 @@ local function handle(app: App, kit: any, key: string, center: Vector2, width: n
     Painter.border(center - body / 2, body, math.min(body.X, body.Y) / 2, Color.lerp(pal.Text, app.State.AccentCol, 0.3 * amount), alpha, Z_FILL, (2 + amount * 0.5) * scale)
 end
 
-local function drawRects(origin: Vector2, rects: { Rect }, color: Color3, alpha: number, z: number)
-    for _, rect in rects do
-        Painter.rect(origin + Vector2.new(rect.x, rect.y), Vector2.new(rect.w, rect.h), color, alpha, z, 0)
-    end
-end
-
 local function drawBoard(app: App, kit: any, picker: any, outlineColor: Color3)
-    local pal = app.Pal
     local position, size = kit:p(EDGE, BOARD_Y), kit:s(SPAN, BOARD_H)
     local scale = math.max(0.01, kit.ScreenSize.X / kit.Width)
     local radius = 10
@@ -13688,6 +14406,10 @@ local function drawBoard(app: App, kit: any, picker: any, outlineColor: Color3)
         key = "color:board",
         position = inner,
         size = Vector2.new(innerW, innerH),
+        anchor = center,
+        nudge = function(direction: number)
+            picker:setHSV(nil, math.clamp(picker.S + direction * 0.05, 0, 1), nil)
+        end,
         drag = function(mouse: Vector2)
             picker:setHSV(nil, math.clamp((mouse.X - inner.X) / math.max(0.001, innerW), 0, 1), 1 - math.clamp((mouse.Y - inner.Y) / math.max(0.001, innerH), 0, 1))
         end,
@@ -13695,7 +14417,6 @@ local function drawBoard(app: App, kit: any, picker: any, outlineColor: Color3)
 end
 
 local function drawHue(app: App, kit: any, picker: any, outlineColor: Color3)
-    local pal = app.Pal
     local position, size = kit:p(EDGE, HUE_Y), kit:s(SPAN, HUE_H)
     local scale = math.max(0.01, kit.ScreenSize.X / kit.Width)
     local radius = size.Y / 2 / math.max(0.01, kit.ScreenSize.X / kit.Width)
@@ -13729,6 +14450,10 @@ local function drawHue(app: App, kit: any, picker: any, outlineColor: Color3)
         key = "color:hue",
         position = inner,
         size = Vector2.new(innerW, innerH),
+        anchor = center,
+        nudge = function(direction: number)
+            picker:setHSV((picker.H + direction / 36) % 1, nil, nil)
+        end,
         drag = function(mouse: Vector2)
             picker:setHSV(math.clamp((mouse.X - inner.X) / math.max(0.001, innerW), 0, 1), nil, nil)
         end,
@@ -14014,28 +14739,6 @@ local function drawSwitch(self: Self, key: string, x: number, y: number, width: 
     local topLeft = self:p(x + width - height, y)
     local pos = Vector2.new(math.round(topLeft.X), math.round(topLeft.Y))
     Kit.checkbox(pal, pos, math.round(height * factor), value, held, hover, dim or 0, self.Alpha, self.ZControl, factor)
-    do return end
-    local round = Kit.switchRound(app.State)
-    local track, knobColor, line, outline = Kit.switchColors(pal, value, hover, dim or 0)
-    local sizeW, sizeH = math.round(width * factor), math.round(height * factor)
-    local radius = math.max(3 * factor, sizeH * 0.5 * round)
-    local alpha = self.Alpha
-    Painter.rect(pos, Vector2.new(sizeW, sizeH), track, alpha, self.ZControl, radius, true)
-    if outline > 0.005 then
-        Painter.border(pos, Vector2.new(sizeW, sizeH), radius, line, outline * alpha, self.ZControl, 1)
-    end
-    local base = math.round(knob * factor)
-    if (sizeH - base) % 2 ~= 0 then
-        base -= 1
-    end
-    local pad = (sizeH - base) / 2
-    local knobW = base + 3 * factor * held
-    local knobH = base - 1 * factor * held
-    local room = sizeW - pad * 2 - knobW
-    local knobRadius = math.max(2 * factor, radius - pad)
-    local knobPos = Vector2.new(pos.X + pad + math.round(room * value), pos.Y + (sizeH - knobH) / 2)
-    Painter.rect(knobPos + Vector2.new(0, math.max(1, factor)), Vector2.new(knobW, knobH), Color3.new(0, 0, 0), alpha * 0.22, self.ZControl, knobRadius, true)
-    Painter.rect(knobPos, Vector2.new(knobW, knobH), knobColor, alpha, self.ZControl, knobRadius, true)
 end
 
 function Kit.dim(self: Self, key: string, on: boolean, strength: number)
@@ -14162,18 +14865,24 @@ function Kit.slider(self: Self, key: string, x: number, y: number, w: number, h:
         key = key,
         position = self:p(x, y),
         size = self:s(w, h),
+        anchor = barPos + Vector2.new(barSize.X * math.clamp(fraction, 0, 1), barSize.Y / 2),
+        nudge = function(direction: number)
+            onDrag(math.clamp(fraction + direction * 0.05, 0, 1))
+        end,
         drag = function(mouse: Vector2)
             onDrag(math.clamp((mouse.X - barPos.X) / math.max(0.001, barSize.X), 0, 1))
         end,
     })
 end
 
-function Kit.dragBar(self: Self, key: string, x: number, y: number, w: number, h: number, barX: number, barW: number, onDrag: (number) -> ())
+function Kit.dragBar(self: Self, key: string, x: number, y: number, w: number, h: number, barX: number, barW: number, onDrag: (number) -> (), fraction: number?, nudge: ((number) -> ())?)
     local barPos, barSize = self:p(barX, y), self:s(barW, h)
     Hits.add({
         key = key,
         position = self:p(x, y),
         size = self:s(w, h),
+        anchor = if fraction then barPos + Vector2.new(barSize.X * math.clamp(fraction, 0, 1), barSize.Y / 2) else nil,
+        nudge = nudge,
         drag = function(mouse: Vector2)
             onDrag(math.clamp((mouse.X - barPos.X) / math.max(0.001, barSize.X), 0, 1))
         end,
@@ -14372,12 +15081,6 @@ end
 local WHEEL_STEP = 56
 local SCROLL_RATE = 8
 
-local EDGE_FADE = 24
-
-local function smooth(value: number): number
-    local t = math.clamp(value, 0, 1)
-    return t * t * (3 - 2 * t)
-end
 
 function Kit.scroll(self: Self, key: string, x: number, y: number, w: number, h: number, rowHeight: number, count: number, draw: (index: number, rx: number, ry: number, rw: number) -> (), _topEdge: number?, contained: boolean?): number
     local app = self.App
@@ -14582,6 +15285,7 @@ end
 modules["ui/runner"] = function(...)
 
 local import: (string) -> any = ...
+local globals: typeof(require("../core/env")) = import("core/env")
 local Color: typeof(require("../core/color")) = import("core/color")
 local Canvas: typeof(require("../render/canvas")) = import("render/canvas")
 local Chat: typeof(require("../input/chat")) = import("input/chat")
@@ -14591,6 +15295,7 @@ local Chrome: typeof(require("./chrome")) = import("ui/chrome")
 local Effects: typeof(require("./effects")) = import("ui/effects")
 local Farm: typeof(require("./farm")) = import("ui/farm")
 local Fonts: typeof(require("./fonts")) = import("ui/fonts")
+local Gamepad: typeof(require("../input/gamepad")) = import("input/gamepad")
 local Hits: typeof(require("./hits")) = import("ui/hits")
 local Keys: typeof(require("../input/keys")) = import("input/keys")
 local Layout: typeof(require("./layout")) = import("ui/layout")
@@ -14636,10 +15341,20 @@ local function input(): any
     return userInput
 end
 
+local function mouseLocation(): Vector2
+    return input():GetMouseLocation()
+end
+
+local function leftPressed(): boolean
+    return input():IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+end
+
+local function rightPressed(): boolean
+    return input():IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+end
+
 local function liveMouse(app: App): Vector2
-    local ok, position = pcall(function()
-        return input():GetMouseLocation()
-    end)
+    local ok, position = pcall(mouseLocation)
     if ok and position then
         return position
     end
@@ -14647,16 +15362,12 @@ local function liveMouse(app: App): Vector2
 end
 
 local function leftDown(): boolean
-    local ok, down = pcall(function()
-        return input():IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
-    end)
+    local ok, down = pcall(leftPressed)
     return ok and down == true
 end
 
 local function rightDown(): boolean
-    local ok, down = pcall(function()
-        return input():IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
-    end)
+    local ok, down = pcall(rightPressed)
     return ok and down == true
 end
 
@@ -14809,11 +15520,18 @@ local function updateGeometry(app: App, now: number, dt: number)
     local glassBtn = if type(clear) == "number" and clear > 0.004 then 1 - clear * (1 - (state.LightAlpha or 0)) * (1 - (app.SkyButtons or math.clamp((app.SkyGlass or 1) + 0.2, 0, 1))) else 1
     app.Alpha.Btn = math.clamp((if state.Transparent then state.ButtonTrans else 1) * intro * visual * glassBtn, 0, 1)
     app.Alpha.Text = math.clamp((intro - 0.35) * 1.54, 0, 1) * visual
-    app.FarmAlpha = {
-        UI = math.clamp(if state.Transparent then state.UITrans else 1, 0, 1) * visual,
-        Btn = math.clamp(if state.Transparent then state.ButtonTrans else 1, 0, 1) * visual,
-        Text = visual,
-    }
+    local farmAlpha: any = app.FarmAlpha
+    if farmAlpha then
+        farmAlpha.UI = math.clamp(if state.Transparent then state.UITrans else 1, 0, 1) * visual
+        farmAlpha.Btn = math.clamp(if state.Transparent then state.ButtonTrans else 1, 0, 1) * visual
+        farmAlpha.Text = visual
+    else
+        app.FarmAlpha = {
+            UI = math.clamp(if state.Transparent then state.UITrans else 1, 0, 1) * visual,
+            Btn = math.clamp(if state.Transparent then state.ButtonTrans else 1, 0, 1) * visual,
+            Text = visual,
+        }
+    end
     app.Pal = Palette.compute(state, dt)
 
     local font = tonumber(state.UIFont) or Fonts.DEFAULT
@@ -14877,23 +15595,32 @@ local function updateTabs(app: App, dt: number)
     state.TogglePulse = Motion.ease(state, state.TogglePulse, 0, dt, 7 * Motion.speed(state))
 end
 
+local function allKeys(): { [string]: boolean? }
+    local keys = Keys.pressed(true)
+    Gamepad.addButtons(keys)
+    return keys
+end
+
 local function handleKeys(app: App, now: number)
     local state = app.State
-    local down = Keys.pressed(true)
-    local fresh: { [string]: boolean } = {}
+    local down = allKeys()
+    local previous = app.PreviousKeys
+    local fresh: { [string]: boolean }? = nil
     for key in down do
-        if not app.PreviousKeys[key] then
-            fresh[key] = true
+        if not previous[key] then
+            local pressed: { [string]: boolean } = fresh or {}
+            pressed[key] = true
+            fresh = pressed
         end
     end
-    local captured = Keys.findNew(down, app.PreviousKeys)
+    local captured = Keys.findNew(down, previous)
     app.PreviousKeys = down
-    if next(fresh) == nil then
+    if fresh == nil then
         return
     end
 
     if state.Visible and app:isCapturing() and captured then
-        local clear = captured == "Escape" or captured == "Backspace" or captured == "Delete"
+        local clear = captured == "Escape" or captured == "Backspace" or captured == "Delete" or captured == "ButtonSelect"
         app:finishCapture(if clear then "None" else captured)
         return
     end
@@ -14910,7 +15637,7 @@ local function handleKeys(app: App, now: number)
     if (menuKey == "" or menuKey == "None") and not state.Visible then
         menuKey = Keys.normalize(app:menuKey())
     end
-    if menuKey ~= "" and menuKey ~= "None" and fresh[menuKey] then
+    if (menuKey ~= "" and menuKey ~= "None" and fresh[menuKey]) or fresh.ButtonSelect then
         if now - app.LastToggle > MENU_TOGGLE_DELAY then
             app.LastToggle = now
             state.Visible = not state.Visible
@@ -14923,9 +15650,10 @@ local function handleKeys(app: App, now: number)
         return
     end
     local fired: { [string]: boolean } = {}
+    local navigating = Gamepad.live(app)
     for flag, keyName in state.OptionKeybinds do
         local key = Keys.normalize(keyName)
-        if key ~= "" and key ~= "None" and fresh[key] and not fired[flag] then
+        if key ~= "" and key ~= "None" and fresh[key] and not fired[flag] and not (navigating and Gamepad.isPad(key)) then
             fired[flag] = true
             app:triggerBind(flag)
         end
@@ -14944,6 +15672,15 @@ local function runFrameHooks(app: App)
     if #app.FrameHooks == 0 or app.FarmOn == true then
         return
     end
+    local chip: any = app.FrameChip
+    if not chip then
+        chip = function(key: string, center: Vector2, segments: any, alpha: number, scale: number, bar: any?)
+            if app.Lean ~= true then
+                Overlay.chip(app, key, center, segments, alpha, scale, bar)
+            end
+        end
+        app.FrameChip = chip
+    end
     local frame = {
         Camera = app.Camera,
         Mouse = app.Mouse,
@@ -14952,11 +15689,7 @@ local function runFrameHooks(app: App)
         Now = app.Now,
         Visible = app.State.Visible,
         Canvas = Canvas,
-        Chip = function(key: string, center: Vector2, segments: any, alpha: number, scale: number, bar: any?)
-            if app.Lean ~= true then
-                Overlay.chip(app, key, center, segments, alpha, scale, bar)
-            end
-        end,
+        Chip = chip,
     }
     for _, hook in app.FrameHooks do
         pcall(hook, frame)
@@ -15175,7 +15908,7 @@ local function processInput(app: App)
     local state = app.State
     local mouse = app.Mouse
     local active = not app.Suspended
-    local down = active and leftDown()
+    local down = active and (leftDown() or Gamepad.confirm(app))
     local pressed = down and not app.WasDown
     local released = app.WasDown and not down
     app.WasDown = down
@@ -15236,7 +15969,8 @@ end
 local function hiddenNotice(app: App)
     if app.HiddenStart and not app.State.Visible then
         app.HiddenStart = nil
-        app:announce("Menu started hidden, press " .. app:menuKey() .. " to open it")
+        local pad = if game:GetService("UserInputService").GamepadEnabled then " or " .. (Gamepad.name("ButtonSelect") or "View") else ""
+        app:announce("Menu started hidden, press " .. app:menuKey() .. pad .. " to open it")
     end
 end
 
@@ -15295,6 +16029,7 @@ function Runner.step(app: App, now: number)
         finishBoot(app)
     end
     app.Mouse = liveMouse(app)
+    Gamepad.step(app, now, dt)
     app.HoverKey = Hits.hover(app.Mouse)
     refreshCamera(app, now)
     Canvas.setCamera(app.Camera)
@@ -15334,16 +16069,16 @@ function Runner.step(app: App, now: number)
         end
     end
     local waiting = app.PreloadWait ~= nil
-    if waiting and (getgenv().__OkloReveal == true or now - app.PreloadWait > PRELOAD_LIMIT) then
-        getgenv().__OkloReveal = nil
+    if waiting and (globals().__OkloReveal == true or now - app.PreloadWait > PRELOAD_LIMIT) then
+        globals().__OkloReveal = nil
         app.PreloadWait, waiting = nil, false
         snapColors(app)
-        app.PreviousKeys = Keys.pressed(true)
+        app.PreviousKeys = allKeys()
         Draw.setEnabled(true)
     end
     local hold = app.RevealHold
     if hold then
-        local answer = getgenv().__OkloDrawn
+        local answer = globals().__OkloDrawn
         if waiting then
             hold.Since = now
         elseif answer == "gone" or (hold.Signaled and now - hold.Signaled > HOLD_ANSWER) or now - hold.Since > HOLD_LIMIT then
@@ -15353,7 +16088,7 @@ function Runner.step(app: App, now: number)
                 app.ScaleGoal, app.Recentering, app.PendingScale = app.PendingScale, true, nil
             end
             if answer ~= nil then
-                getgenv().__OkloDrawn = nil
+                globals().__OkloDrawn = nil
             end
         end
     end
@@ -15409,6 +16144,7 @@ function Runner.step(app: App, now: number)
     Panels.draw(app)
     if not booting then
         Overlay.draw(app, now)
+        Gamepad.draw(app)
         updateWindowBlock(app)
         if now >= app.NextUiSave then
             app.NextUiSave = now + UI_SAVE_INTERVAL
@@ -15421,7 +16157,7 @@ function Runner.step(app: App, now: number)
         drawn.Frames += 1
         if drawn.Frames >= 2 then
             drawn.Signaled = now
-            getgenv().__OkloDrawn = true
+            globals().__OkloDrawn = true
         end
     end
 end
@@ -15437,7 +16173,7 @@ local function watchFocus(app: App): { any }
     end
     local function regained()
         app.Unfocused = false
-        app.PreviousKeys = Keys.pressed(true)
+        app.PreviousKeys = allKeys()
         app.Typing:reset()
     end
     pcall(function()
@@ -15456,20 +16192,20 @@ function Runner.start(app: App): () -> ()
     app.LastToggle = 0
     app.NextUiSave, app.LeanTick, app.Unfocused = 0, 0, false
     app.ChatTyping = false
-    app.PreviousKeys = Keys.pressed(true)
+    app.PreviousKeys = allKeys()
     app.WasDown = false
     app.DragOffset = Vector2.new(0, 0)
     app.WelcomeVisual = 1
-    app.Handoff = getgenv().__OkloHandoff == true
-    getgenv().__OkloHandoff = nil
-    getgenv().__OkloDrawn = nil
-    if not app.Handoff and getgenv().__OkloPreload == true then
-        getgenv().__OkloPreload = "built"
+    app.Handoff = globals().__OkloHandoff == true
+    globals().__OkloHandoff = nil
+    globals().__OkloDrawn = nil
+    if not app.Handoff and globals().__OkloPreload == true then
+        globals().__OkloPreload = "built"
         app.Handoff = true
         app.PreloadWait = os.clock()
     end
-    local cardLook = getgenv().__OkloCard
-    getgenv().__OkloCard = nil
+    local cardLook = globals().__OkloCard
+    globals().__OkloCard = nil
     app.CardLook = if app.Handoff and type(cardLook) == "table" then cardLook else nil
     if not app.Handoff and Welcome.pending(app) then
         app.Welcome = Welcome.new()
@@ -15514,6 +16250,7 @@ function Runner.start(app: App): () -> ()
         end)
     end)
     local focusConnections = watchFocus(app)
+    local stopPad = Gamepad.start(app)
     pcall(function()
         focusConnections[#focusConnections + 1] = game:GetService("UserInputService").InputChanged:Connect(function(change: any)
             if change.UserInputType == Enum.UserInputType.MouseWheel then
@@ -15542,6 +16279,7 @@ function Runner.start(app: App): () -> ()
             end)
         end
         pcall(destroyOpener)
+        pcall(stopPad)
         pcall(app.Typing.destroy, app.Typing)
         pcall(app.flushUi, app)
         pcall(Overlay.destroy, app)
@@ -15555,6 +16293,7 @@ end
 modules["ui/sky"] = function(...)
 
 local import: (string) -> any = ...
+local globals: typeof(require("../core/env")) = import("core/env")
 local Color: typeof(require("../core/color")) = import("core/color")
 local Motion: typeof(require("./motion")) = import("ui/motion")
 local Painter: typeof(require("./painter")) = import("ui/painter")
@@ -15733,7 +16472,7 @@ local function skyOf(app: App): Sky
         if type(preset.Glass) == "number" then
             glass = math.clamp(preset.Glass, 0.05, 1)
             local buttons = preset.Buttons
-            app.SkyButtons = if type(buttons) == "number" then math.clamp(buttons, 0.2, 1) else math.clamp(glass + 0.2, 0, 1)
+            app.SkyButtons = if type(buttons) == "number" then math.clamp(buttons, 0.2, 1) else math.clamp((glass :: number) + 0.2, 0, 1)
         end
     end
     local shown = app.SkyShown
@@ -15826,7 +16565,7 @@ function Sky.left(cover: number, veil: number): number
 end
 
 local function skipping(name: string): boolean
-    return string.find(tostring(getgenv().OkloUISkip), name, 1, true) ~= nil
+    return string.find(tostring(globals().OkloUISkip), name, 1, true) ~= nil
 end
 
 function Sky.surface(app: App, position: Vector2, size: Vector2, rounding: number, ui: number): Sky
@@ -16185,19 +16924,6 @@ local function web(cornerX: number, cornerY: number, sx: number, sy: number, len
     end
 end
 
-local function knee(hip: Vector2, foot: Vector2, first: number, second: number): (Vector2, Vector2)
-    local delta = foot - hip
-    local distance = math.clamp(delta.Magnitude, 0.001, first + second - 0.01)
-    local direction = delta.Unit
-    local along = (first * first - second * second + distance * distance) / (2 * distance)
-    local height = math.sqrt(math.max(first * first - along * along, 0))
-    local perpendicular = Vector2.new(-direction.Y, direction.X)
-    if perpendicular.Y > 0 then
-        perpendicular = -perpendicular
-    end
-    return hip + direction * along + perpendicular * height, hip + direction * distance
-end
-
 local function limb(from: Vector2, joint: Vector2, to: Vector2, color: Color3, alpha: number, z: number, thick: number)
     Painter.line(from, joint, color, alpha, z, thick)
     Painter.line(joint, to, color, alpha, z, thick)
@@ -16227,51 +16953,6 @@ local function spider(x: number, top: number, drop: number, unit: number, color:
     local tilt = math.deg(swing)
     Painter.rect(center + Vector2.new(-4.2 * unit, -1.5 * unit), Vector2.new(8.4 * unit, 10.5 * unit), color, alpha, z, 4.2 * unit, true, tilt)
     Painter.rect(center + Vector2.new(-2.8 * unit, -5.6 * unit), Vector2.new(5.6 * unit, 5.6 * unit), color, alpha, z, 2.8 * unit, true, tilt)
-end
-
-local function crawler(position: Vector2, size: Vector2, unit: number, color: Color3, alpha: number, z: number, now: number)
-    local pace = 15 * unit
-    local span = size.X - 110 * unit
-    local run = (now * pace) % (span * 2)
-    local forward = if run < span then 1 else -1
-    local travelled = if forward == 1 then run else span * 2 - run
-    local x = position.X + 55 * unit + travelled
-    local stride = 12 * unit
-    local duty = 0.6
-    local cycle = run / (stride / duty)
-    local floor = position.Y + size.Y - 6 * unit
-    local lift = 5 * unit
-    local body = Vector2.new(x, floor - 10.5 * unit + 0.5 * unit * math.sin(cycle * math.pi * 4))
-    local thick = math.max(1.2, 1.15 * unit)
-    local rests = { 16, 8, -3, -13 }
-    for side = -1, 1, 2 do
-        local near = side == 1
-        for leg = 1, 4 do
-            local group = (leg + (if near then 0 else 1)) % 2
-            local phase = (cycle + group * 0.5) % 1
-            local reach: number
-            local height = 0
-            if phase < duty then
-                reach = 1 - phase / duty * 2
-            else
-                local swing = (phase - duty) / (1 - duty)
-                reach = -1 + swing * 2
-                height = math.sin(swing * math.pi) * lift
-            end
-            local hip = body + Vector2.new(forward * (7 - leg * 1.5) * unit, 1.5 * unit)
-            local foot = Vector2.new(body.X + forward * ((rests[leg] + (if near then 0 else 2.5)) * unit + reach * stride * 0.5), floor - height)
-            local joint, tip = knee(hip, foot, 11 * unit, 14 * unit)
-            limb(hip, joint, tip, color, alpha * (if near then 1 else 0.5), z, thick * (if near then 1 else 0.85))
-        end
-        if not near then
-            Painter.rect(body + Vector2.new(-9 * unit - forward * 6 * unit, -6.2 * unit), Vector2.new(18 * unit, 13 * unit), color, alpha, z, 6.5 * unit, true)
-            Painter.rect(body + Vector2.new(-4.8 * unit + forward * 8.5 * unit, -3.6 * unit), Vector2.new(9.6 * unit, 8 * unit), color, alpha, z, 4 * unit, true)
-            local eyes = Color3.fromRGB(255, 190, 90)
-            for eye = 0, 1 do
-                Painter.rect(body + Vector2.new(forward * (11.5 + eye * 2.2) * unit - 0.9 * unit, (-1.4 - eye * 1.6) * unit), Vector2.new(1.8 * unit, 1.8 * unit), eyes, alpha, z, 0.9 * unit, true)
-            end
-        end
-    end
 end
 
 local function haunt(position: Vector2, size: Vector2, radius: number, scale: number, alpha: number, z: number, now: number)
@@ -16781,14 +17462,10 @@ modules["ui/updatespage"] = function(...)
 
 local import: (string) -> any = ...
 local Builder: typeof(require("./builder")) = import("ui/builder")
-local BirdSheet: typeof(require("./birdsheet")) = import("ui/birdsheet")
 local Color: typeof(require("../core/color")) = import("core/color")
-local Fonts: typeof(require("./fonts")) = import("ui/fonts")
 local Logo: typeof(require("./logo")) = import("ui/logo")
 local Motion: typeof(require("./motion")) = import("ui/motion")
 local Painter: typeof(require("./painter")) = import("ui/painter")
-local Press: typeof(require("./press")) = import("ui/press")
-local Skyfx: typeof(require("./skyfx")) = import("ui/skyfx")
 
 local UpdatesPage = {}
 
@@ -16802,11 +17479,6 @@ local PAD = 14
 local GAP = 8
 local RADIUS = 10
 local CARD_HEAD = 44
-local INTRO = 28
-local TITLE_X = 82
-local LOGO = 64
-local PILL = 30
-local PILL_GAP = 6
 local ROW = 17
 local ENTRY_GAP = 5
 local BODY_TOP = 2
@@ -16814,7 +17486,6 @@ local BODY_BOTTOM = 14
 local MARK_X = 22
 local TEXT_X = 38
 local TEXT_SIZE = 12
-local NAME_SIZE = 12.5
 local CLOSING = 34
 local RESPONSE, RATIO = 0.42, 1
 local FADE_IN = 0.3
@@ -16898,50 +17569,6 @@ local function chevron(kit: Map, cx: number, cy: number, turn: number, color: Co
     end
 end
 
-local function emblem(kit: Map, cx: number, cy: number, shown: number)
-    local app = kit.App
-    local logo: string? = app.LogoAsset
-    local bird = BirdSheet.ready()
-    if not (logo or bird) or shown <= 0 then
-        return
-    end
-    local scale = factor(kit)
-    local now = tonumber(app.Now) or os.clock()
-    local moving = app.State.AnimationsEnabled and not app.State.HighPerformanceMode
-    local breathe = if moving then 1 + 0.025 * math.sin(now * 2.1) else 1
-    local float = if moving then math.sin(now * 1.3) * 2 else 0
-    local middle = kit:p(cx, cy + float)
-    Painter.fine(true)
-    local halo = Skyfx.halo()
-    if halo then
-        local side = LOGO * 1.5 * scale * (1 + 0.04 * (if moving then math.sin(now * 2.1 + 0.6) else 0))
-        Painter.image(halo, middle - Vector2.new(side, side) / 2, Vector2.new(side, side), kit.Alpha * shown * 0.5, kit.ZControl)
-    end
-    if bird then
-        local play = app.BirdPlay
-        if not play or now - play.Last > 0.4 then
-            play = { Start = now, Last = now }
-            app.BirdPlay = play
-        end
-        play.Last = now
-        local draw = BirdSheet.FRAMES / 30
-        local cycle = draw + 3.2
-        local time = (now - play.Start) % cycle
-        local frame = if app.State.AnimationsEnabled then time * 30 else BirdSheet.FRAMES
-        local fade = if app.State.AnimationsEnabled then math.clamp((cycle - time) / 0.5, 0, 1) else 1
-        local birdSide = math.floor(LOGO * 1.3 * scale + 0.5)
-        local still = kit:p(cx, cy)
-        BirdSheet.draw(frame, Vector2.new(math.floor(still.X - birdSide / 2 + 0.5), math.floor(still.Y - birdSide / 2 + 0.5)), birdSide, kit.Alpha * shown * fade, kit.ZText)
-        Painter.fine(false)
-        return
-    end
-    local side = LOGO * scale * breathe * (0.92 + 0.08 * shown)
-    local box = Vector2.new(side, side)
-    local tinted = app.Options.Logo ~= nil and app.Options.Logo.Emblem == true
-    Painter.image(logo, middle - box / 2, box, kit.Alpha * shown, kit.ZText, if tinted then 0 else side * 0.22, if tinted then app.Pal.Accent else nil)
-    Painter.fine(false)
-end
-
 local function body(kit: Map, scope: string, list: { Entry }, top: number, edge: number, full: number, snap: (number) -> number, appear: { number }, opening: boolean)
     local app = kit.App
     local pal = app.Pal
@@ -17020,7 +17647,7 @@ local function block(section: Map, version: string, date: string?, groups: { Map
     local hover: { [number]: number } = {}
     local appear: { [number]: { number } } = {}
     local plainAppear: { number } = {}
-    for index in groups or {} do
+    for index in (groups or {}) :: { any } do
         goal[index] = 0
         hover[index] = 0
         appear[index] = {}
@@ -17059,7 +17686,7 @@ local function block(section: Map, version: string, date: string?, groups: { Map
                 end
             end)
             local y = HEAD + GAP
-            for index, group in groups or {} do
+            for index, group in (groups or {}) :: { any } do
                 local scope = owner .. ":mode" .. index
                 local list, used = entries(kit, group, width)
                 local open = if still then goal[index] else Motion.spring(state, springs, tostring(index), goal[index], app.Dt, RESPONSE, RATIO)
@@ -17106,6 +17733,7 @@ end
 
 function UpdatesPage.build(window: Map, spec: Map): Map
     local tab = Builder.newTab(window, spec.Name or "Updates", { Group = spec.Group or "Settings", Late = true })
+    tab.Spec.subtitle = "What changed in each version"
     block(tab:section("V" .. tostring(spec.Version)), tostring(spec.Version), spec.Date, spec.Groups, spec.Lines, spec.Closing, true, true)
     for _, entry in spec.History or {} do
         block(tab:section("V" .. tostring(entry.Version)), tostring(entry.Version), entry.Date, entry.Groups, entry.Lines, spec.Closing, false, false)
@@ -17350,7 +17978,6 @@ Widgets.GAP = 4
 local Z_BG, Z_TEXT, Z_CONTROL, Z_CONTROL_TEXT = 5, 6, 7, 8
 local BIND_WIDTH, BIND_HEIGHT = 58, 22
 local SWITCH_WIDTH, SWITCH_HEIGHT = 34, 20
-local KNOB = 16
 local WHITE = Color3.new(1, 1, 1)
 local SHADOW = Color3.new(0, 0, 0)
 local KNOB_LIGHT = Color3.fromRGB(250, 250, 252)
@@ -17457,11 +18084,11 @@ local function labelOf(app: App, spec: Spec): string
     return if label ~= nil then tostring(label) else tostring(spec.text or "")
 end
 
-local function region(app: App, key: any, position: Vector2, size: Vector2, click: (() -> ())?, drag: ((Vector2) -> ())?)
+local function region(app: App, key: any, position: Vector2, size: Vector2, click: (() -> ())?, drag: ((Vector2) -> ())?, anchor: Vector2?, nudge: ((number) -> ())?)
     if app.Modal then
         return
     end
-    Hits.add({ key = key, position = position, size = size, click = click, drag = drag })
+    Hits.add({ key = key, position = position, size = size, click = click, drag = drag, anchor = anchor, nudge = nudge })
 end
 
 local function isDisabled(app: App, spec: Spec): boolean
@@ -17487,27 +18114,6 @@ local function drawSwitch(app: App, spec: Spec, boxPos: Vector2, boxSize: Vector
     local held = clamp01(springTo(app, spec, "held", if Hits.isPressed(spec.id) and app.HoverKey == spec.id then 1 else 0, 0.16, 1))
     local side = math.round(SWITCH_HEIGHT * scale * app.Unit)
     Kit.checkbox(pal, Vector2.new(position.X + size.X - side, position.Y + (size.Y - side) / 2), side, value, held, clamp01(hover), disabled, app.Alpha.Text * fx.Alpha, Z_CONTROL, app.Unit)
-    do return end
-    local round = Kit.switchRound(app.State)
-    local track, knobColor, line, outline = Kit.switchColors(pal, value, clamp01(hover), disabled)
-    local alpha = app.Alpha.Text * fx.Alpha
-    local radius = math.max(3 * app.Unit, size.Y * 0.5 * round)
-    Painter.rect(position, size, track, alpha, Z_CONTROL, radius, true)
-    if outline > 0.005 then
-        Painter.border(position, size, radius, line, outline * alpha, Z_CONTROL, 1)
-    end
-
-    local base = math.round(KNOB * scale * app.Unit)
-    if (size.Y - base) % 2 ~= 0 then
-        base -= 1
-    end
-    local pad = (size.Y - base) / 2
-    local knobWidth = base + 3 * app.Unit * held
-    local knobHeight = base - 1 * app.Unit * held
-    local room = size.X - knobWidth - pad * 2
-    local knobPos = Vector2.new(position.X + pad + room * value, position.Y + (size.Y - knobHeight) / 2)
-    Painter.rect(knobPos + Vector2.new(0, math.max(1, app.Unit)), Vector2.new(knobWidth, knobHeight), SHADOW, alpha * 0.22, Z_CONTROL_TEXT, math.max(2 * app.Unit, radius - pad), true)
-    Painter.rect(knobPos, Vector2.new(knobWidth, knobHeight), knobColor, alpha, Z_CONTROL_TEXT, math.max(2 * app.Unit, radius - pad), true)
 end
 
 local function drawBind(app: App, spec: Spec, boxPos: Vector2, boxSize: Vector2, scale: number, fx: Fx, disabled: number, inset: number, rowHover: number?)
@@ -17754,8 +18360,16 @@ function Widgets.slider(app: App, spec: Spec, x: number, y: number, width: numbe
         local fixedSize = Vector2.new(trackWidth * unit * fx.Scale, 5 * unit * fx.Scale)
         local grabPos = fixedTrack - Vector2.new(10 * unit, 15 * unit)
         local grabSize = fixedSize + Vector2.new(20 * unit, 30 * unit)
+        local current = math.clamp((value - spec.min) / math.max(0.0001, spec.max - spec.min), 0, 1)
         region(app, key, grabPos, grabSize, nil, function(mouse)
             app:setSlider(spec, sliderValue(spec, fixedTrack, fixedSize, mouse))
+        end, fixedTrack + Vector2.new(fixedSize.X * current, fixedSize.Y / 2), function(direction: number)
+            local step: number = spec.step or (if spec.float then (spec.max - spec.min) / 50 else 1)
+            local raw = value + direction * step
+            if spec.step and spec.step > 0 then
+                raw = spec.min + math.floor((raw - spec.min) / spec.step + 0.5) * spec.step
+            end
+            app:setSlider(spec, math.floor(raw * 1000 + 0.5) / 1000)
         end)
     end
 end
@@ -18250,6 +18864,7 @@ end
 modules["ui/window"] = function(...)
 
 local import: (string) -> any = ...
+local globals: typeof(require("../core/env")) = import("core/env")
 local Builtin: typeof(require("./popups/builtin")) = import("ui/popups/builtin")
 local Chrome: typeof(require("./chrome")) = import("ui/chrome")
 local Color: typeof(require("../core/color")) = import("core/color")
@@ -18257,6 +18872,7 @@ local Config: typeof(require("../state/config")) = import("state/config")
 local Discord: typeof(require("./discord")) = import("ui/discord")
 local Effects: typeof(require("./effects")) = import("ui/effects")
 local Fonts: typeof(require("./fonts")) = import("ui/fonts")
+local Gamepad: typeof(require("../input/gamepad")) = import("input/gamepad")
 local Keys: typeof(require("../input/keys")) = import("input/keys")
 local Painter: typeof(require("./painter")) = import("ui/painter")
 local Picker: typeof(require("./picker")) = import("ui/picker")
@@ -18461,7 +19077,7 @@ function Window.new(rawOptions: Map)
         window.PopupDefs[name] = definition
     end
     window.Particles = Effects.createParticles(state.SnowAmount)
-    getgenv().__OkloWindow = window
+    globals().__OkloWindow = window
     return window
 end
 
@@ -18574,7 +19190,7 @@ function Window.menuKey(self: Self): string
     if key == "" or key == "None" then
         return Settings.create().Keybind
     end
-    return key
+    return Gamepad.name(key) or key
 end
 
 function Window.flushUi(self: Self)
@@ -18606,7 +19222,6 @@ function Window.flushUi(self: Self)
 end
 
 function Window.resetWindow(self: Self)
-    local state = self.State
     self.ScaleGoal = if tonumber(self.Options.Scale) then math.max(0.10, self.Options.Scale :: number) else Settings.defaultScale()
     self.Recentering = true
     local size = self.DefaultSize
@@ -18742,7 +19357,6 @@ end
 
 function Window.usesSettingsWindow(self: Self, name: string): boolean
     local tab = self.TabByName[name]
-    local options = self.Options
     return tab ~= nil and tab.group == "Settings" and not (self.M and self.M.NoSidebar)
 end
 
@@ -18829,8 +19443,8 @@ function Window.switchTab(self: Self, name: string)
     state.NextTab = name
     self.Focus = nil
     self.OpenDropdown = nil
-    local target = self.TabByName[name]
-    if target and not target.home and self.HomeTab then
+    local page = self.TabByName[name]
+    if page and not page.home and self.HomeTab then
         self.SearchQuery = ""
         self.Buffers["head:search"] = ""
     end
@@ -18914,7 +19528,7 @@ function Window.shortKey(self: Self, key: any): string
     if name == "" or name == "None" then
         return "none"
     end
-    return Util.truncate(KEY_ALIASES[name] or string.lower(name), 7, "")
+    return Util.truncate(KEY_ALIASES[name] or Gamepad.short(name) or string.lower(name), 7, "")
 end
 
 function Window.countBinds(self: Self): number
@@ -19373,11 +19987,5 @@ end
 
 return Window
 end
-if type(getgenv) ~= "function" then
-    getgenv = function()
-        return _G
-    end
-end
 return import("lib")
-
 

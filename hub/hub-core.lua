@@ -132,75 +132,6 @@ return [==[
             }
         },
         {
-            "Id": "booga-utilities",
-            "Name": "Booga Utilities",
-            "Category": "Games",
-            "Description": "Gold Farm, Auto Plant, Auto Harvest and more for Booga Booga",
-            "Registry": "__BoogaUtilitiesStop",
-            "HomePlace": 11729688377,
-            "Places": [
-                11729688377,
-                11879754496
-            ],
-            "Status": "live",
-            "Config": {
-                "Id": "booga-utilities",
-                "Name": "Booga Utilities",
-                "Folder": "oklo scripts/boogautilities",
-                "ScriptUrl": "https://raw.githubusercontent.com/okdude42/main-scripts/main/boogautilities/boogautils-core.lua",
-                "Registry": "__BoogaUtilitiesStop",
-                "Width": 879,
-                "Height": 605,
-                "GameName": "Booga Booga",
-                "HomePlace": 11729688377,
-                "Places": "11729688377,11879754496"
-            },
-            "Info": {
-                "Tagline": "Keyless, Gold Farm, Auto Plant, Auto Harvest and more",
-                "Groups": [
-                    {
-                        "Title": "Gold Farm",
-                        "Items": [
-                            "Start Path with Show Path",
-                            "Mine By Detection",
-                            "Gold Hit Aura",
-                            "Coin Press",
-                            "Move Gold To Chest",
-                            "Path Editor",
-                            "Halloween Gold"
-                        ]
-                    },
-                    {
-                        "Title": "Plant Farm",
-                        "Items": [
-                            "Auto Plant",
-                            "Auto Harvest",
-                            "Tween To Plant Box and Bush",
-                            "Custom Move Speed"
-                        ]
-                    },
-                    {
-                        "Title": "Materials",
-                        "Items": [
-                            "Farm Sunfruit",
-                            "Drop Materials"
-                        ]
-                    },
-                    {
-                        "Title": "Utility",
-                        "Items": [
-                            "Auto Open Chest",
-                            "Anti Stuck",
-                            "CPU Mode",
-                            "Lock Camera",
-                            "Auto Start Path",
-                            "Discord Webhook report"
-                        ]
-                    }
-                ]
-            }
-        },
-        {
             "Id": "saktk51",
             "Name": "SAKTK51",
             "Category": "Games",
@@ -230,8 +161,8 @@ return [==[
                 "Folder": "oklo scripts/saktk51",
                 "ScriptUrl": "https://raw.githubusercontent.com/okdude42/main-scripts/main/saktk51/saktk51-core.lua",
                 "Registry": "__Area51SuiteStop",
-                "Width": 760,
-                "Height": 500,
+                "Width": 860,
+                "Height": 540,
                 "GameName": "SAKTK51",
                 "HomePlace": 155382109,
                 "Places": "155382109,1076129670,2092166489,2092167559,2675280735,3182083477,3508248007,4631179692,4678052190,5740483929,6054929905,10886353373,11798285011",
@@ -339,6 +270,15 @@ return [==[
 }
 ]==] :: string
 end
+modules["env"] = function(...)
+
+local function globals(): any
+    local ok, env = pcall(getgenv)
+    return if ok and type(env) == "table" then env else _G
+end
+
+return globals
+end
 modules["icons"] = function(...)
 
 local import: (string) -> any = ...
@@ -362,7 +302,10 @@ end
 
 local function cached(entry: Registry.Entry): string?
     local path = folder .. "/" .. entry.Id .. ".png"
-    if isfile(path) then
+    local ok, found = pcall(function()
+        return isfile(path)
+    end)
+    if ok and found then
         return asset(path)
     end
     return nil
@@ -429,6 +372,7 @@ end
 modules["launcher"] = function(...)
 
 local import: (string) -> any = ...
+local globals: typeof(require("./env")) = import("env")
 local Registry: typeof(require("./registry")) = import("registry")
 
 local Launcher = {}
@@ -456,14 +400,14 @@ function Launcher.run(entry: Registry.Entry, base: { [string]: any }?, ui: any?,
     starting[entry.Id] = os.clock()
     task.spawn(function()
         local body = Registry.fetch(Registry.LoaderUrl)
-        local chunk = if body then loadstring(body, "oklo loader") else nil
+        local chunk = if body and type(loadstring) == "function" then loadstring(body, "oklo loader") else nil
         if not chunk then
             starting[entry.Id] = nil
             announce("Could not download the loader, try again in a minute")
             return
         end
         local config: { [string]: any } = {}
-        for key, value in base or {} do
+        for key, value in (base or {}) :: { [string]: any } do
             config[key] = value
         end
         config.Hub = nil
@@ -488,7 +432,7 @@ function Launcher.run(entry: Registry.Entry, base: { [string]: any }?, ui: any?,
             config[key] = value
         end
         local failed = false
-        getgenv().__OkloCardUp = nil
+        globals().__OkloCardUp = nil
         task.spawn(function()
             if not pcall(chunk, config) then
                 failed = true
@@ -497,7 +441,7 @@ function Launcher.run(entry: Registry.Entry, base: { [string]: any }?, ui: any?,
             end
         end)
         local waited = os.clock()
-        while getgenv().__OkloCardUp ~= true and not failed and os.clock() - waited < 4 do
+        while globals().__OkloCardUp ~= true and not failed and os.clock() - waited < 4 do
             task.wait()
         end
         if ui and not failed then
@@ -505,7 +449,7 @@ function Launcher.run(entry: Registry.Entry, base: { [string]: any }?, ui: any?,
                 ui:destroy()
             end)
         end
-        getgenv().__OkloCardUp = nil
+        globals().__OkloCardUp = nil
     end)
 end
 
@@ -514,6 +458,7 @@ end
 modules["main"] = function(...)
 
 local import: (string) -> any = ...
+local globals: typeof(require("./env")) = import("env")
 local Changelog: typeof(require("./changelog")) = import("changelog")
 local Icons: typeof(require("./icons")) = import("icons")
 local Launcher: typeof(require("./launcher")) = import("launcher")
@@ -523,33 +468,9 @@ local REGISTRY = "__ScriptHubStop"
 local FOLDER = "oklo scripts/scripthub"
 local ROW, SMALL, GAP = 56, 38, 6
 
-local INVITE = "https://discord.gg/oklo"
-
-local function joinDiscord()
-    pcall(function()
-        setclipboard(INVITE)
-    end)
-    task.spawn(function()
-        local http = game:GetService("HttpService")
-        local body = http:JSONEncode({ cmd = "INVITE_BROWSER", args = { code = "oklo" }, nonce = http:GenerateGUID(false) })
-        for port = 6463, 6472 do
-            local ok, response = pcall(function()
-                return request({
-                    Url = "http://127.0.0.1:" .. tostring(port) .. "/rpc?v=1",
-                    Method = "POST",
-                    Headers = { ["Content-Type"] = "application/json", ["Origin"] = "https://discord.com" },
-                    Body = body,
-                })
-            end)
-            if ok and type(response) == "table" and tonumber(response.StatusCode) == 200 then
-                return
-            end
-        end
-    end)
-end
 
 local function stopPrevious()
-    local previous = getgenv()[REGISTRY]
+    local previous = globals()[REGISTRY]
     if type(previous) == "function" then
         pcall(previous)
     end
@@ -575,7 +496,7 @@ local function build(OkloUI: any, reload: () -> (), entries: { Registry.Entry },
             return
         end
         running = false
-        getgenv()[REGISTRY] = nil
+        globals()[REGISTRY] = nil
     end
 
     local listWidth = 400
@@ -634,15 +555,6 @@ local function build(OkloUI: any, reload: () -> (), entries: { Registry.Entry },
         end)
     end
 
-    local function find(id: string?): Registry.Entry?
-        for _, entry in entries do
-            if entry.Id == id then
-                return entry
-            end
-        end
-        return nil
-    end
-
     local function icon(kit: any, window: any, entry: Registry.Entry, x: number, y: number, size: number, alpha: number)
         local pal = window.Pal
         local asset = Icons.get(entry)
@@ -656,27 +568,6 @@ local function build(OkloUI: any, reload: () -> (), entries: { Registry.Entry },
                 kit:text(string.upper(string.sub(entry.Name, 1, 1)), x + size / 2, y + size / 2, size * 0.45, pal.Sub, true, true)
             end
         end
-    end
-
-    local function wrap(kit: any, text: string, size: number, width: number): { string }
-        local lines: { string } = {}
-        local current = ""
-        for word in string.gmatch(text, "%S+") do
-            local try = if current == "" then word else current .. " " .. word
-            if kit:measure(try, size) > width and current ~= "" then
-                table.insert(lines, current)
-                current = word
-            else
-                current = try
-            end
-        end
-        if current ~= "" then
-            table.insert(lines, current)
-        end
-        if #lines > 2 then
-            lines = { lines[1], cut(kit, table.concat(lines, " ", 2), size, width) }
-        end
-        return lines
     end
 
     local function line(kit: any, window: any, id: string, entry: Registry.Entry, y: number): number
@@ -738,24 +629,6 @@ local function build(OkloUI: any, reload: () -> (), entries: { Registry.Entry },
         return list
     end
 
-    local function flow(kit: any, text: string, size: number, width: number): { string }
-        local lines: { string } = {}
-        local current = ""
-        for word in string.gmatch(text, "%S+") do
-            local try = if current == "" then word else current .. " " .. word
-            if kit:measure(try, size) > width and current ~= "" then
-                table.insert(lines, current)
-                current = word
-            else
-                current = try
-            end
-        end
-        if current ~= "" then
-            table.insert(lines, current)
-        end
-        return lines
-    end
-
     local pages: { { Name: string, List: { Registry.Entry }, Empty: string } } = {
         { Name = "All Scripts", List = entries, Empty = "No scripts yet" },
         { Name = "This Game", List = pick(Registry.here), Empty = "Nothing for this game yet" },
@@ -774,7 +647,6 @@ local function build(OkloUI: any, reload: () -> (), entries: { Registry.Entry },
             Empty = "No universal scripts yet",
         },
     }
-    local current = 1
 
     local function render(kit: any, window: any, index: number, height: { Value: number })
         local pal = window.Pal
@@ -836,7 +708,7 @@ local function build(OkloUI: any, reload: () -> (), entries: { Registry.Entry },
     end
 
     ui:start()
-    getgenv()[REGISTRY] = stop
+    globals()[REGISTRY] = stop
     return { stop = stop }
 end
 
@@ -849,6 +721,7 @@ end
 modules["registry"] = function(...)
 
 local import: (string) -> any = ...
+local globals: typeof(require("./env")) = import("env")
 local Defaults: string = import("defaults")
 
 local Registry = {}
@@ -873,12 +746,48 @@ export type Entry = {
     Info: { Tagline: string?, Groups: { { Title: string, Items: { string } } }? }?,
 }
 
+local PICKS: { () -> any } = {
+    function()
+        return request
+    end,
+    function()
+        return http_request
+    end,
+    function()
+        return (syn :: any).request
+    end,
+    function()
+        return (http :: any).request
+    end,
+    function()
+        return (fluxus :: any).request
+    end,
+}
+
 function Registry.fetch(url: string): string?
-    local ok, response = pcall(request, { Url = url, Method = "GET" })
-    if ok and type(response) == "table" and type(response.Body) == "string" and response.Body ~= "" and (tonumber(response.StatusCode) or 200) < 400 then
-        return response.Body
+    for _, pick in PICKS do
+        local found, send = pcall(pick)
+        if found and type(send) == "function" then
+            local ok, response = pcall(send, { Url = url, Method = "GET" })
+            if ok and type(response) == "table" then
+                local code = tonumber(response.StatusCode)
+                if response.Success ~= false and type(response.Body) == "string" and response.Body ~= "" and (code or 200) < 400 then
+                    return response.Body
+                end
+                if code and code >= 100 then
+                    break
+                end
+            end
+        end
     end
-    local got, body = pcall(game.HttpGet, game, url)
+    local got, body = pcall(function()
+        return (game :: any):HttpGet(url)
+    end)
+    if not got and (string.find(tostring(body), "valid member", 1, true) or string.find(tostring(body), "nil value", 1, true)) then
+        got, body = pcall(function()
+            return (game :: any):HttpGetAsync(url)
+        end)
+    end
     return if got and type(body) == "string" and body ~= "" then body else nil
 end
 
@@ -924,7 +833,7 @@ function Registry.here(entry: Entry): boolean
 end
 
 function Registry.running(entry: Entry): boolean
-    return entry.Registry ~= "" and type(getgenv()[entry.Registry]) == "function"
+    return entry.Registry ~= "" and type(globals()[entry.Registry]) == "function"
 end
 
 function Registry.safe(entry: Entry): boolean
@@ -938,14 +847,45 @@ local UI_URL = "https://raw.githubusercontent.com/okdude42/main-scripts/main/okl
 local Loader = (...) or { teleport = function() end }
 
 local function fetch(url)
-    local ok, response = pcall(request, { Url = url, Method = "GET" })
-    if ok and type(response) == "table" and type(response.Body) == "string" and response.Body ~= "" and (tonumber(response.StatusCode) or 200) < 400 then
-        return response.Body
+    for attempt = 1, 3 do
+        local stop = false
+        for _, pick in { function() return request end, function() return http_request end, function() return syn.request end, function() return http.request end, function() return fluxus.request end } do
+            local picked, send = pcall(pick)
+            if picked and type(send) == "function" then
+                local ok, response = pcall(send, { Url = url, Method = "GET" })
+                if ok and type(response) == "table" then
+                    local code = tonumber(response.StatusCode)
+                    if response.Success ~= false and type(response.Body) == "string" and response.Body ~= "" and (code or 200) < 400 then
+                        return response.Body
+                    end
+                    if code == 429 or code == 403 then
+                        stop = true
+                    end
+                    if code and code >= 100 then
+                        break
+                    end
+                end
+            end
+        end
+        local got, body = pcall(function()
+            return game:HttpGet(url)
+        end)
+        if not got and (string.find(tostring(body), "valid member", 1, true) or string.find(tostring(body), "nil value", 1, true)) then
+            got, body = pcall(function()
+                return game:HttpGetAsync(url)
+            end)
+        end
+        if got and type(body) == "string" and body ~= "" then
+            return body
+        end
+        if stop then
+            return nil
+        end
+        if attempt < 3 then
+            task.wait(attempt)
+        end
     end
-    local got, body = pcall(function()
-        return game:HttpGet(url)
-    end)
-    return if got and type(body) == "string" and body ~= "" then body else nil
+    return nil
 end
 
 local function globals()
@@ -979,5 +919,4 @@ local function launch()
 end
 
 return launch()
-
 
