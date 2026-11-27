@@ -210,6 +210,16 @@ local DARK = {
     Disabled = rgb(88, 88, 96),
 }
 
+local BRAND = {
+    Main = rgb(20, 20, 20),
+    Panel = rgb(29, 28, 28),
+    Off = rgb(54, 50, 51),
+    Text = rgb(255, 248, 240),
+    Sub = rgb(155, 146, 143),
+    Accent = rgb(194, 50, 107),
+    Disabled = rgb(94, 87, 88),
+}
+
 local LIGHT = {
     Main = rgb(242, 240, 237),
     Panel = rgb(251, 250, 248),
@@ -219,14 +229,14 @@ local LIGHT = {
 }
 
 local Theme = {
-    BgBase = DARK.Main,
-    PanelBg = DARK.Panel,
-    Accent = DARK.Accent,
-    AccentBright = DARK.Accent,
-    AccentOff = DARK.Off,
-    TextMain = DARK.Text,
-    TextSub = DARK.Sub,
-    Disabled = DARK.Disabled,
+    BgBase = BRAND.Main,
+    PanelBg = BRAND.Panel,
+    Accent = BRAND.Accent,
+    AccentBright = BRAND.Accent,
+    AccentOff = BRAND.Off,
+    TextMain = BRAND.Text,
+    TextSub = BRAND.Sub,
+    Disabled = BRAND.Disabled,
 }
 
 export type Preset = {
@@ -251,6 +261,22 @@ export type Preset = {
 
 local default: Preset = {
     Name = "Default",
+    Main = BRAND.Main,
+    Panel = BRAND.Panel,
+    Off = BRAND.Off,
+    Text = BRAND.Text,
+    Sub = BRAND.Sub,
+    Accent = BRAND.Accent,
+    Disabled = BRAND.Disabled,
+    Light = LIGHT,
+    Rim = { rgb(142, 28, 68), rgb(255, 112, 154) },
+}
+;(default :: any).Pure = true
+;(default :: any).Base = true
+;(default :: any).Brand = true
+
+local dark: Preset = {
+    Name = "Dark",
     Main = DARK.Main,
     Panel = DARK.Panel,
     Off = DARK.Off,
@@ -261,11 +287,13 @@ local default: Preset = {
     Light = LIGHT,
     Rim = { rgb(244, 244, 247), rgb(150, 150, 160) },
 }
-;(default :: any).Pure = true
+;(dark :: any).Pure = true
+;(dark :: any).Base = true
 
-Theme.Presets = { Default = default } :: { [string]: Preset }
-local paper: Preset = table.clone(default)
+Theme.Presets = { Default = default, Dark = dark } :: { [string]: Preset }
+local paper: Preset = table.clone(dark)
 paper.Name = "Light"
+;(paper :: any).Base = nil
 Theme.Presets.Light = paper
 local function mix(a: Color3, b: Color3, amount: number): Color3
     return Color3.new(a.R + (b.R - a.R) * amount, a.G + (b.G - a.G) * amount, a.B + (b.B - a.B) * amount)
@@ -333,6 +361,21 @@ local function sky(spec: { [string]: any })
     Theme.Presets[spec.Name] = preset
     table.insert(ORDER_ANIMATED, spec.Name)
 end
+
+default.Main = BRAND.Main
+default.Panel = rgb(33, 32, 32)
+default.Off = rgb(70, 66, 67)
+default.Accent = rgb(142, 28, 68)
+default.Sub = rgb(168, 161, 159)
+default.Disabled = rgb(124, 118, 119)
+default.Sky = rgb(81, 24, 44)
+default.Cycle = { BRAND.Main, rgb(68, 65, 66), rgb(26, 25, 25), rgb(112, 27, 57), rgb(22, 22, 22), rgb(84, 80, 81) }
+default.Motion = { Rate = 0.022, Swing = 0.06, SwingSpeed = 0.08, Bend = 0.045, BendSpeed = 0.24, Freq = 0.5, Glow = 0.04, Scale = 0.7 }
+default.Rim = { rgb(142, 28, 68), BRAND.Text }
+default.Grad = "cols"
+default.Fx = "rose"
+default.Glass = 0.5
+default.Buttons = 0.7
 
 sky({
     Name = "Midnight Steel",
@@ -432,14 +475,14 @@ sky({
 })
 
 
-Theme.PresetOrder = { "Default", "Light" }
+Theme.PresetOrder = { "Default", "Dark", "Light" }
 for _, name in ORDER_ANIMATED do
     table.insert(Theme.PresetOrder, name)
 end
 Theme.Default = default
 Theme.Season = nil :: string?
-Theme.CustomMain = DARK.Main
-Theme.CustomAccent = DARK.Accent
+Theme.CustomMain = BRAND.Main
+Theme.CustomAccent = BRAND.Accent
 
 function Theme.presetFor(_main: Color3, _accent: Color3?): string?
     return "Default"
@@ -2477,7 +2520,7 @@ function Draw.endFrame()
     clipFrame = nil
 end
 
-local function settle(object: any, shadow: Map, rawX: number, rawY: number, rawWidth: number, rawHeight: number, whole: boolean?)
+local function settle(object: any, shadow: Map, rawX: number, rawY: number, rawWidth: number, rawHeight: number)
     local target = clipFrame
     if shadow.holder ~= target then
         shadow.holder = target
@@ -2488,13 +2531,8 @@ local function settle(object: any, shadow: Map, rawX: number, rawY: number, rawW
         rawX -= clipX
         rawY -= clipY
     end
-    local x, y, width, height
-    if fine and not whole then
-        x, y, width, height = math.floor(rawX * 8 + 0.5) / 8, math.floor(rawY * 8 + 0.5) / 8, rawWidth, rawHeight
-    else
-        x, y = math.floor(rawX + 0.5), math.floor(rawY + 0.5)
-        width, height = math.floor(rawWidth + 0.5), math.floor(rawHeight + 0.5)
-    end
+    local x, y = math.floor(rawX + 0.5), math.floor(rawY + 0.5)
+    local width, height = math.floor(rawWidth + 0.5), math.floor(rawHeight + 0.5)
     if shadow.x ~= x or shadow.y ~= y then
         shadow.x, shadow.y = x, y
         object.Position = UDim2.fromOffset(x, y)
@@ -2773,7 +2811,7 @@ function Draw.text(): Node
             shadow.alpha = transparency
             object.TextTransparency = transparency
         end
-        settle(object, shadow, x, y, width, height, true)
+        settle(object, shadow, x, y, width, height)
         layer(object, shadow, z)
         if face ~= nil and #text >= 6 and os.clock() >= nextSample and Fonts.wantsSample(font) and string.find(text, "^%S.*%S$") then
             nextSample = os.clock() + 0.25
@@ -3011,6 +3049,7 @@ local function collect(state: Map, flags: Map, definitions: { [string]: Map }): 
         end
     end
     data.Flags = saved
+    data.Look = Settings.THEME_VERSION
     return data
 end
 
@@ -3094,9 +3133,10 @@ local function apply(data: any, state: Map, flags: Map, definitions: { [string]:
         return nil
     end
     local colors: { [string]: Color3 } = {}
+    local current = tonumber(data.Look) == Settings.THEME_VERSION
     for _, key in Settings.PERSISTED_KEYS do
         local value = data[key]
-        if value ~= nil then
+        if value ~= nil and (current or not Settings.LOOK_KEYS[key]) then
             local decoded = decodeValue(value, state[key])
             state[key] = decoded
             if Settings.COLOR_KEYS[key] then
@@ -3204,6 +3244,7 @@ local Settings = {}
 export type State = { [string]: any }
 
 Settings.LAYOUT_VERSION = 1
+Settings.THEME_VERSION = 3
 Settings.DEFAULT_ROUNDNESS = 0.46
 Settings.DEFAULT_SCALE = 0.86
 Settings.BASE_WIDTH = 760
@@ -3231,6 +3272,7 @@ Settings.APPEARANCE_KEYS = {
     "PremiumEffects", "AnimationsEnabled", "AnimationIntensity", "UIScale",
 } :: { string }
 
+Settings.LOOK_KEYS = { LightMode = true, MainCol = true, AccentCol = true } :: { [string]: boolean }
 Settings.APPEARANCE_COLOR_KEYS = { "AccentCol", "MainCol", "SnowCol" } :: { string }
 
 function Settings.defaultScale(): number
@@ -3482,6 +3524,18 @@ local function fitName(kit: any, text: string, size: number, room: number, face:
         return text, smaller
     end
     return clip(kit, text, smaller, room, face), smaller
+end
+
+local function restKit(kit: any): any
+    local settle = tonumber(kit.App.State.UIScaleAnim) or 1
+    if settle >= 0.999 or settle <= 0.05 then
+        return kit
+    end
+    return setmetatable({
+        measure = function(_self: any, text: string, size: number, face: number?): number
+            return kit:measure(text, size / settle, face) * settle
+        end,
+    }, { __index = kit })
 end
 
 local function wrapLines(kit: any, text: string, size: number, room: number, most: number): { string }
@@ -4028,13 +4082,14 @@ function Section.cards(self: Map, options: Map): Map
             local markKey: string? = if mark and mark.Spec and mark.Spec.finds == finds then mark.Key else nil
             local markLevel: number = if markKey then app.HighlightLevel or 0 else 0
 
-            local fit = inner * 1000 + math.floor(kit:measure("abcdefghijklmnopqrstuvwxyz", 11.5) + 0.5)
+            local rest = restKit(kit)
+            local fit = inner * 1000 + math.floor(rest:measure("abcdefghijklmnopqrstuvwxyz", 11.5) + 0.5)
 
             local function stacked(spec: Map): boolean
                 if spec.cardStackAt ~= fit then
                     local name = tostring(spec.cardName or spec.text or "")
-                    local need = kit:segmentWidth(cardLabels(spec))
-                    spec.cardStack = name ~= "" and kit:measure(name, 12.5) + 16 + need > inner
+                    local need = rest:segmentWidth(cardLabels(spec))
+                    spec.cardStack = name ~= "" and rest:measure(name, 12.5) + 16 + need > inner
                     spec.cardStackAt = fit
                 end
                 return spec.cardStack == true
@@ -4044,7 +4099,7 @@ function Section.cards(self: Map, options: Map): Map
                     spec.noteAt = fit
                     local all: { string } = {}
                     for paragraph in string.gmatch(tostring(spec.text or "") .. "\n", "([^\n]*)\n") do
-                        for _, line in wrapLines(kit, paragraph, 11.5, inner - 4, 4) do
+                        for _, line in wrapLines(rest, paragraph, 11.5, inner - 4, 4) do
                             table.insert(all, line)
                         end
                     end
@@ -4075,7 +4130,7 @@ function Section.cards(self: Map, options: Map): Map
                     local card = items[index]
                     if card.WrapAt ~= fit then
                         card.WrapAt = fit
-                        local lines = if card.Text then wrapLines(kit, tostring(card.Text), 11.5, inner - 4, 2) else {}
+                        local lines = if card.Text then wrapLines(rest, tostring(card.Text), 11.5, inner - 4, 2) else {}
                         local changed = card.Lines == nil or #lines ~= #card.Lines
                         if not changed then
                             for line, text in lines do
@@ -5544,7 +5599,8 @@ local function drawSidebar(app: App, now: number)
         local emblem = options.Logo ~= nil and options.Logo.Emblem == true
         local logoAt = app:pos(sx + 8, 18 + drop) + drift
         if emblem then
-            Painter.image(app.LogoAsset, logoAt, app:size(logoSize, logoSize), text * brand * logoShown, 6, 0, pal.Accent)
+            local art, tint = app:emblemArt(pal.Accent)
+            Painter.image(art, logoAt, app:size(logoSize, logoSize), text * brand * logoShown, 6, 0, tint)
         else
             Painter.image(app.LogoAsset, logoAt, app:size(logoSize, logoSize), text * brand * logoShown, 5, 10 * app.Unit)
         end
@@ -6074,7 +6130,8 @@ local function drawContent(app: App, tab: { [string]: any }, section: { [string]
         local emblem = app.Options.Logo ~= nil and app.Options.Logo.Emblem == true
         Painter.scope("content:logo")
         if emblem then
-            Painter.image(app.LogoAsset, app:pos(cx + 4, TOOLBAR_Y), app:size(TOOLBAR_BUTTON, TOOLBAR_BUTTON), text * pick, Z_NAV, 0, pal.Accent)
+            local art, tint = app:emblemArt(pal.Accent)
+            Painter.image(art, app:pos(cx + 4, TOOLBAR_Y), app:size(TOOLBAR_BUTTON, TOOLBAR_BUTTON), text * pick, Z_NAV, 0, tint)
         else
             Painter.image(app.LogoAsset, app:pos(cx + 4, TOOLBAR_Y), app:size(TOOLBAR_BUTTON, TOOLBAR_BUTTON), text * pick, Z_NAV, 7 * app.Unit)
         end
@@ -6203,7 +6260,7 @@ local SB_TOP = 66
 local TOP_PILL_Y, TOP_PILL_H = 0, 20
 local PAGE_TITLE_Y = 28
 local STRIP_H = 22
-local CHIP_H = 24
+local CHIP_H = 28
 local HEAD_GAP = 12
 local BOX_H = 86
 local CARD_H = 66
@@ -6412,7 +6469,8 @@ local function brandMark(app: App, at: Vector2, size: Vector2, alpha: number, z:
     if app.LogoAsset then
         local emblem = options.Logo ~= nil and options.Logo.Emblem == true
         if emblem then
-            Painter.image(app.LogoAsset, at, size, alpha, z, 0, app.Pal.Accent)
+            local art, tint = app:emblemArt(app.Pal.Accent)
+            Painter.image(art, at, size, alpha, z, 0, tint)
         else
             Painter.image(app.LogoAsset, at, size, alpha, z, radius)
         end
@@ -6684,10 +6742,10 @@ local function chipRow(app: App, key: string, x: number, y: number, width: numbe
     end
     local unit = math.max(0.01, app.Unit)
     local textSize = math.floor(12 * app.TextScale + 0.5)
-    local pad, gap = 12, 8
+    local pad, inset = 18, 3
     local natural: { number } = {}
-    for _ = 1, 10 do
-        local total = gap * (count - 1)
+    for _ = 1, 12 do
+        local total = inset * 2
         for number, label in labels do
             natural[number] = Painter.textWidth(label, textSize) / unit + pad * 2
             total += natural[number]
@@ -6696,38 +6754,46 @@ local function chipRow(app: App, key: string, x: number, y: number, width: numbe
             break
         elseif pad > 8 then
             pad -= 2
-        elseif gap > 4 then
-            gap -= 1
         elseif textSize > MIN_TEXT then
             textSize -= 1
         else
             break
         end
     end
-    local widths = fitShares(natural, width - gap * (count - 1))
+    local widths = fitShares(natural, width - inset * 2)
     local starts: { number } = {}
-    local cursor = x
+    local cursor = x + inset
     for number in labels do
         starts[number] = cursor
-        cursor += widths[number] + gap
+        cursor += widths[number]
     end
     local light = pal.Light
     local top = whole(app:pos(x, y)).Y
     local height = math.floor(CHIP_H * unit + 0.5)
+    local edge = math.max(2, math.floor(inset * unit + 0.5))
     local function px(at: number): number
         return math.floor(app:pos(at, 0).X + 0.5)
     end
+    local trackPos = Vector2.new(px(x), top)
+    local trackSize = Vector2.new(px(cursor + inset) - trackPos.X, height)
+    Painter.scope(key .. ":track")
+    Painter.rect(trackPos, trackSize, Color.lerp(pal.Panel, pal.Text, 0.07), app.Alpha.UI * alpha, Z_NAV - 1, height / 2, true)
+    Painter.border(trackPos, trackSize, height / 2, pal.Text, app.Alpha.UI * alpha * (0.08 + 0.04 * light), Z_NAV - 1, 1)
+    Painter.scope(nil)
     local slot = math.clamp(spring(app, key .. ":slot", index, 0.34, 0.86), 1, count)
     local low = math.floor(slot)
     local high = math.min(count, low + 1)
     local share = slot - low
     local pillX = starts[low] + (starts[high] - starts[low]) * share
     local pillW = widths[low] + (widths[high] - widths[low]) * share
-    local pillLeft = px(pillX)
-    local pillPos, pillSize = Vector2.new(pillLeft, top), Vector2.new(math.max(height, px(pillX + pillW) - pillLeft), height)
+    local pillPos = Vector2.new(px(pillX), top + edge)
+    local pillSize = Vector2.new(px(pillX + pillW) - pillPos.X, height - edge * 2)
+    local fill = Kit.switchFill(pal)
+    local onFill = if fill.R * 0.299 + fill.G * 0.587 + fill.B * 0.114 > 0.72 then Color3.fromRGB(22, 22, 26) else Color3.fromRGB(250, 250, 252)
+    Painter.scope(key .. ":shade")
+    Painter.rect(pillPos + Vector2.new(0, 1), pillSize, Color3.new(0, 0, 0), app.Alpha.Btn * alpha * 0.2, Z_NAV - 1, pillSize.Y / 2, true)
     Painter.scope(key .. ":pill")
-    Painter.rect(pillPos, pillSize, Color.lerp(pal.Panel, pal.Accent, 0.26 - 0.06 * light), app.Alpha.Btn * alpha, Z_NAV, height / 2, true)
-    Painter.border(pillPos, pillSize, height / 2, pal.Accent, app.Alpha.Btn * alpha * (0.55 + 0.1 * light), Z_NAV, 1)
+    Painter.rect(pillPos, pillSize, fill, app.Alpha.Btn * alpha, Z_NAV, pillSize.Y / 2, true)
     Painter.scope(nil)
     for number, label in labels do
         local cellKey = key .. ":" .. number
@@ -6736,19 +6802,14 @@ local function chipRow(app: App, key: string, x: number, y: number, width: numbe
         local hover = ease(app, cellKey, if hovered then 1 else 0, 16 * Motion.speed(app.State))
         local held = math.clamp(spring(app, cellKey .. ":held", if hovered and Hits.isPressed(cellKey) then 1 else 0, 0.14, 1), 0, 1)
         local left = px(starts[number])
-        local pos, size = Vector2.new(left, top), Vector2.new(px(starts[number] + widths[number]) - left, height)
-        local rest = Color.lerp(pal.Panel, pal.Text, 0.06 + 0.04 * hover + 0.05 * held - 0.01 * light)
+        local wide = px(starts[number] + widths[number]) - left
+        local ink = Color.lerp(Color.lerp(pal.Sub, pal.Text, 0.18 + 0.82 * hover), onFill, lit)
+        local shown = clipped(label, textSize, (widths[number] - 6) * unit)
         Painter.scope(cellKey)
-        Painter.rect(pos, size, rest, app.Alpha.Btn * alpha * (1 - lit), Z_NAV - 1, height / 2, true)
-        Painter.border(pos, size, height / 2, pal.Text, app.Alpha.Btn * alpha * (1 - lit) * (0.04 + 0.04 * light), Z_NAV - 1, 1)
-        local ink = Color.lerp(Color.lerp(pal.Sub, pal.Text, 0.18 + 0.55 * hover), pal.Text, lit)
-        local shown = clipped(label, textSize, (widths[number] - pad * 2) * unit + 1)
-        Painter.text(shown, Vector2.new(left + size.X / 2, top + height / 2), textSize, ink, app.Alpha.Text * alpha * (1 - 0.2 * held), Z_NAV_TEXT, true, true)
+        Painter.text(shown, Vector2.new(left + wide / 2, top + height / 2), textSize, ink, app.Alpha.Text * alpha * (1 - 0.2 * held), Z_NAV_TEXT, true, true)
         Painter.scope(nil)
         if not app.Modal and alpha > 0.5 then
-            local from = if number == 1 then starts[number] else starts[number] - gap / 2
-            local to = if number == count then starts[number] + widths[number] else starts[number] + widths[number] + gap / 2
-            Hits.add({ key = cellKey, position = app:pos(from, y), size = app:size(to - from, CHIP_H), click = function()
+            Hits.add({ key = cellKey, position = app:pos(starts[number], y), size = app:size(widths[number], CHIP_H), click = function()
                 onPick(number)
             end })
         end
@@ -7810,7 +7871,7 @@ local function shellContent(app: App, tab: { [string]: any }, section: { [string
             app.State.TabSlideDirection = if number >= index then 1 else -1
             Layout.setSection(app, tab, number)
         end)
-        y += CHIP_H + (if stripShown then 5 else 0) + HEAD_GAP
+        y += CHIP_H + (if stripShown then 5 else 0) + HEAD_GAP - 4
     end
     local rowsTarget = y + 3
     local rowsY = if state.AnimationsEnabled then ease(app, "panel:top", rowsTarget, PANEL_GLIDE) else rowsTarget
@@ -8082,7 +8143,7 @@ function Chrome.drawSettings(app: App, now: number)
                 state.SectionByTab[tab.name] = number
             end
         end)
-        y += CHIP_H + HEAD_GAP
+        y += CHIP_H + HEAD_GAP - 4
     end
     local bottom = py + ph - 32
 
@@ -8810,7 +8871,8 @@ local function chosen(state: State): string?
     if state.ThemeName ~= "Custom" and type(preset) == "table" and type(preset.Cycle) == "table" and #preset.Cycle >= 2 then
         return nil
     end
-    local effect: string = if state.ThemeName == "Default" then "Random" else (state.BackgroundEffect or "Random")
+    local plain = state.ThemeName ~= "Custom" and type(preset) == "table" and (preset :: any).Base == true
+    local effect: string = if plain then "Random" else (state.BackgroundEffect or "Random")
     if effect == "Random" then
         if not state.RandomEffect then
             state.RandomEffect = RANDOM_EFFECTS[math.random(1, #RANDOM_EFFECTS)]
@@ -8833,7 +8895,7 @@ end
 
 function Effects.background(state: State, particles: { Particle }, now: number, dt: number, windowPos: Vector2, windowSize: Vector2, scale: number, panelAlpha: number, lightMix: number, intro: number, radius: number)
     local preset = state.ThemePreset
-    local forced: string? = if state.ThemeName == "Default" then "Random" else nil
+    local forced: string? = if state.ThemeName ~= "Custom" and type(preset) == "table" and (preset :: any).Base == true then "Random" else nil
     if state.ThemeName ~= "Custom" and type(preset) == "table" and type(preset.Cycle) == "table" and #preset.Cycle >= 2 then
         forced = "None"
     end
@@ -8979,7 +9041,8 @@ modules["ui/emblem"] = function(...)
 
 local Emblem = {}
 
-Emblem.PNG = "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"
+Emblem.PNG = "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"
+Emblem.COLOR = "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"
 
 return Emblem
 end
@@ -9524,8 +9587,12 @@ function Fonts.measure(index: number, text: string, size: number): number?
     return if width then width * (ratios[index] or 1) else nil
 end
 
+local LEARN_SAMPLES = 24
+local samples: { [number]: { Drawn: number, Width: number, Count: number } } = {}
+
 function Fonts.wantsSample(index: number): boolean
-    return CUSTOM[index] ~= nil and faces[index] ~= nil
+    local sample = samples[index]
+    return CUSTOM[index] ~= nil and faces[index] ~= nil and (sample == nil or sample.Count < LEARN_SAMPLES)
 end
 
 function Fonts.learn(index: number, text: string, size: number, drawn: number)
@@ -9537,9 +9604,21 @@ function Fonts.learn(index: number, text: string, size: number, drawn: number)
     if ratio < 0.6 or ratio > 1.3 then
         return
     end
+    local sample = samples[index]
+    if not sample then
+        sample = { Drawn = 0, Width = 0, Count = 0 }
+        samples[index] = sample
+    end
+    if sample.Count >= LEARN_SAMPLES then
+        return
+    end
+    sample.Drawn += drawn
+    sample.Width += width
+    sample.Count += 1
+    local mean = sample.Drawn / sample.Width
     local old = ratios[index]
-    if not old or math.abs(ratio - old) > 0.012 then
-        ratios[index] = if old then old + (ratio - old) * 0.5 else ratio
+    if not old or math.abs(mean - old) > 0.002 or sample.Count >= LEARN_SAMPLES then
+        ratios[index] = mean
     end
 end
 
@@ -11084,7 +11163,7 @@ local function stored(folder: string, name: string, encoded: string): string?
 end
 
 local function emblem(folder: string): string?
-    return stored(folder, "emblem.png", Emblem.PNG)
+    return stored(folder, "oklo-bird.png", Emblem.PNG)
 end
 
 local function load(folder: string, source: Map): string?
@@ -11199,6 +11278,12 @@ function Logo.start(app: Map)
         local folder = tostring(app.Options.Folder) .. "/logo"
         if not Storage.ensureFolder(folder) then
             return
+        end
+        if source.Emblem == true then
+            local made, color = pcall(stored, folder, "oklo-bird-color.png", Emblem.COLOR)
+            if made and color and not app.Destroyed then
+                app.LogoColor = color
+            end
         end
         local ok, found = pcall(load, folder, source)
         if ok and found and not app.Destroyed then
@@ -11441,11 +11526,15 @@ function Opener.new(app: App): ((boolean) -> (), () -> ())
             stroke.Color = accent
             sweep.Rotation = (os.clock() * 120) % 360
             local asset: any = app.LogoAsset
+            local tint = Color3.new(1, 1, 1)
+            if type(asset) == "string" and app.Options.Logo ~= nil and app.Options.Logo.Emblem == true then
+                local art, color = app:emblemArt(accent)
+                asset, tint = art, color or tint
+            end
             if type(asset) == "string" and logo.Image ~= asset then
                 logo.Image = asset
             end
-            local emblem = app.Options.Logo ~= nil and app.Options.Logo.Emblem == true
-            logo.ImageColor3 = if emblem then accent else Color3.new(1, 1, 1)
+            logo.ImageColor3 = tint
             logo.ImageTransparency = if logo.Image ~= "" then 0 else 1
         end)
     end
@@ -11606,7 +11695,8 @@ local function watermark(app: App, overlay: App, rawDt: number)
         local emblem = app.Options.Logo ~= nil and app.Options.Logo.Emblem == true
         local logoAt = Vector2.new(x, mid - logoSize / 2)
         if emblem then
-            Painter.image(logo, logoAt, Vector2.new(logoSize, logoSize), alpha, Z_TEXT, 0, pal.Accent)
+            local art, tint = app:emblemArt(pal.Accent)
+            Painter.image(art, logoAt, Vector2.new(logoSize, logoSize), alpha, Z_TEXT, 0, tint)
         else
             Painter.image(logo, logoAt, Vector2.new(logoSize, logoSize), alpha, Z_TEXT, logoSize * 0.3)
         end
@@ -11965,7 +12055,7 @@ end
 
 function Overlays.isDefault(app: App): boolean
     local preset = app.State.ThemePreset
-    return type(preset) == "table" and preset.Name == "Default" and app.State.ThemeName ~= "Custom"
+    return type(preset) == "table" and (preset :: any).Base == true and app.State.ThemeName ~= "Custom"
 end
 
 local function popupColor(app: App): Color3
@@ -12906,7 +12996,7 @@ function Palette.compute(state: { [string]: any }, dt: number): Colors
         Light = light,
         Pick = pick,
         Well = Color.lerp(Color.lerp(panel, main, if pure then 1 else 0.35), set.Main, light),
-        Plain = if presetOf.Name == "Default" and state.ThemeName ~= "Custom" then 1 else 0,
+        Plain = if (presetOf :: any).Base == true and state.ThemeName ~= "Custom" then 1 else 0,
     }
 
     local shown: Colors? = state.PaletteShown
@@ -13808,7 +13898,11 @@ local function sheetRender(app: App, kit: any, notice: { [string]: any })
     if logo then
         local factor = kit.ScreenSize.X / kit.Width
         local emblem = app.Options.Logo ~= nil and app.Options.Logo.Emblem == true
-        Painter.image(logo, kit:p(EDGE, 18), Vector2.new(SHEET_LOGO * factor, SHEET_LOGO * factor), kit.Alpha, kit.ZText, if emblem then 0 else 10 * factor, if emblem then pal.Accent else nil)
+        local art: string, tint: Color3? = logo, nil
+        if emblem then
+            art, tint = app:emblemArt(pal.Accent)
+        end
+        Painter.image(art, kit:p(EDGE, 18), Vector2.new(SHEET_LOGO * factor, SHEET_LOGO * factor), kit.Alpha, kit.ZText, if emblem then 0 else 10 * factor, tint)
         left = EDGE + SHEET_LOGO + 12
     end
     local room = kit.Width - left - Kit.CLOSE - EDGE * 2
@@ -13957,7 +14051,11 @@ local function logRender(app: App, kit: any, notice: { [string]: any })
     if logo then
         local factor = kit.ScreenSize.X / kit.Width
         local emblem = app.Options.Logo ~= nil and app.Options.Logo.Emblem == true
-        Painter.image(logo, kit:p(EDGE, EDGE), Vector2.new(Kit.ROW * factor, Kit.ROW * factor), kit.Alpha, kit.ZText, if emblem then 0 else 6 * factor, if emblem then pal.Accent else nil)
+        local art: string, tint: Color3? = logo, nil
+        if emblem then
+            art, tint = app:emblemArt(pal.Accent)
+        end
+        Painter.image(art, kit:p(EDGE, EDGE), Vector2.new(Kit.ROW * factor, Kit.ROW * factor), kit.Alpha, kit.ZText, if emblem then 0 else 6 * factor, tint)
     end
     local rows, content = logRows(app, notice)
     local first = TOP
@@ -14751,7 +14849,7 @@ function Kit.button(self: Self, key: string, x: number, y: number, w: number, h:
 
     local active = opts.active == true
     local preset = app.State.ThemePreset
-    local darker = type(preset) == "table" and preset.Name == "Default" and (preset :: any).Pure ~= true and app.State.ThemeName ~= "Custom"
+    local darker = type(preset) == "table" and (preset :: any).Base == true and (preset :: any).Pure ~= true and app.State.ThemeName ~= "Custom"
     local base = opts.base or (if darker then Color.lerp(pal.Panel, Color3.new(0, 0, 0), 0.22) else pal.Panel)
     local fill = if active then pal.Accent else Color.lerp(base, opts.hoverColor or pal.Accent, (opts.hoverMix or 1) * hover)
     if opts.rounding then
@@ -15739,7 +15837,9 @@ local function drawFarewellLogo(app: App, now: number)
         local side = math.min(size.X, size.Y) * 0.34 * 1.71 * breathe * (0.9 + 0.1 * swell) * pulse
         local strength = HALO_ALPHA * swell * (0.92 + 0.08 * math.sin(elapsed * 2.4 + 0.6))
         Painter.fine(true)
-        Painter.image(halo, middle - Vector2.new(side, side) / 2, Vector2.new(side, side), alpha * strength, 30)
+        local preset: any = app.State.ThemePreset
+        local glow: Color3? = if app.State.ThemeName ~= "Custom" and type(preset) == "table" and preset.Brand == true then preset.Accent else nil
+        Painter.image(halo, middle - Vector2.new(side, side) / 2, Vector2.new(side, side), alpha * strength, 30, 0, glow)
         Painter.fine(false)
     end
     local logo: string? = app.LogoAsset
@@ -15748,7 +15848,8 @@ local function drawFarewellLogo(app: App, now: number)
         local box = Vector2.new(side, side)
         local emblem = app.Options.Logo ~= nil and app.Options.Logo.Emblem == true
         if emblem then
-            Painter.image(logo, middle - box / 2, box, alpha, 30, 0, app.Pal.Accent)
+            local art, tint = app:emblemArt(app.Pal.Accent)
+            Painter.image(art, middle - box / 2, box, alpha, 30, 0, tint)
         else
             Painter.image(logo, middle - box / 2, box, alpha, 30, side * 0.22)
         end
@@ -17210,6 +17311,13 @@ function Skyfx.count(name: string?): number
 end
 
 function Skyfx.draw(name: string, position: Vector2, size: Vector2, radius: number, scale: number, alpha: number, z: number, now: number, first: Color3, second: Color3, pointer: Vector2?)
+    if name == "rose" then
+        if alpha > 0.004 and size.X >= 40 and size.Y >= 40 then
+            orbs(position, size, radius, scale, alpha, z, now, Color3.fromRGB(128, 122, 123), first, false)
+        end
+        first = Color3.fromRGB(168, 161, 159)
+        name = "embers"
+    end
     if name == "orbs" or name == "orbshaunted" then
         if alpha > 0.004 and size.X >= 40 and size.Y >= 40 then
             orbs(position, size, radius, scale, alpha, z, now, first, second, name == "orbshaunted")
@@ -19669,7 +19777,7 @@ function Window.regenerateParticles(self: Self)
     self.Particles = Effects.createParticles(self.State.SnowAmount)
 end
 
-local THEME_VERSION = 2
+local THEME_VERSION = Settings.THEME_VERSION
 
 function Window.themePath(self: Self): string
     return self.Folder .. "/default_theme.json"
@@ -19753,6 +19861,15 @@ function Window.chooseTheme(self: Self, name: string)
     state.Target_MainCol, state.Target_AccentCol = preset.Main, preset.Accent
     self:saveTheme()
     self:regenerateParticles()
+end
+
+function Window.emblemArt(self: Self, accent: Color3): (string, Color3?)
+    local preset: any = self.State.ThemePreset
+    local color: string? = (self :: any).LogoColor
+    if color and self.State.ThemeName ~= "Custom" and type(preset) == "table" and preset.Brand == true then
+        return color, nil
+    end
+    return self.LogoAsset :: string, accent
 end
 
 function Window.resetAppearance(self: Self)

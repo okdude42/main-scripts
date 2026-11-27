@@ -149,6 +149,7 @@ local function rgb(r, g, b)
 end
 
 Loader.Themes = {
+    default = { Main = rgb(20, 20, 20), Accent = rgb(142, 28, 68) },
     standard = { Main = rgb(8, 8, 10), Accent = rgb(235, 235, 242) },
     halloween = { Main = rgb(7, 5, 10), Accent = rgb(240, 130, 45), Sprites = true, Scene = true, Gate = true, Steady = true },
     christmas = { Main = rgb(6, 10, 18), Accent = rgb(190, 235, 255), Snow = true },
@@ -437,7 +438,7 @@ local function fillNotice(card, opts, mainColor, accent, close, unit)
         return object
     end
     local text, sub = Color3.fromRGB(235, 235, 240), Color3.fromRGB(150, 150, 160)
-    local dark = Color3.new(0.04, 0.04, 0.05)
+    local dark = if accent.R * 0.299 + accent.G * 0.587 + accent.B * 0.114 < 0.5 then Color3.new(1, 1, 1) else Color3.new(0.04, 0.04, 0.05)
     local panel = lighten(mainColor, 0.07)
     local api = {}
     api.close = close
@@ -600,9 +601,9 @@ function Loader.play(opts)
     opts = opts or {}
     local run = opts.Run or noop
     local done = opts.Done or noop
-    local theme = opts.Theme or "halloween"
+    local theme = opts.Theme or "default"
     local version = opts.Version or Loader.Version
-    local info = Loader.Themes[theme] or Loader.Themes.standard
+    local info = Loader.Themes[theme] or Loader.Themes.default
     local mainColor = opts.Main or info.Main
     local accent = opts.Accent or info.Accent
     local early = opts.Preload == true and opts.Done ~= nil
@@ -2691,6 +2692,9 @@ pcall(function()
         local r, g, b = string.match(tostring(text), "^#?(%x%x)(%x%x)(%x%x)$")
         return r and Color3.fromRGB(tonumber(r, 16), tonumber(g, 16), tonumber(b, 16))
     end
+    if data.Version ~= 3 then
+        return
+    end
     colors.Main, colors.Accent = hex(data.ShownMain), hex(data.ShownAccent)
     if not (colors.Main and colors.Accent) then
         colors = {}
@@ -2698,7 +2702,7 @@ pcall(function()
 end)
 
 local function style(card)
-    card.Theme, card.Main, card.Accent = "standard", colors.Main, colors.Accent
+    card.Theme, card.Main, card.Accent = "default", colors.Main, colors.Accent
     card.Size, card.Scale, card.Title = Vector2.new(CONFIG.Width, CONFIG.Height), SCALE, NAME
     if CONFIG.FromWidth and CONFIG.FromHeight then
         card.From = Vector2.new(CONFIG.FromWidth, CONFIG.FromHeight)

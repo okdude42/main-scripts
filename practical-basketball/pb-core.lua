@@ -1120,6 +1120,7 @@ local TIMING_PERFECT = 5
 local TAP_TIMEOUT = 0.8
 local HOLD_TIMEOUT = 4.5
 local DUNK_TIMEOUT = 0.9
+local FAKE_WINDOW = 0.27
 local LAYUP_RANGE = 13
 local LOST_GRACE = 0.3
 local SERVER_STEP = 1 / 60
@@ -1230,6 +1231,9 @@ function AutoGreen.new(read: (string) -> any, notify: (string) -> ()): any
         ServerDown = false,
         TeamBallAt = -math.huge,
         TapConvert = nil :: any,
+        TapOn = false,
+        PressSent = nil :: any,
+        ShotSeenAt = nil :: any,
         PlantUntil = nil :: any,
         PlantRestore = nil :: any,
     }, AutoGreen)
@@ -1521,12 +1525,41 @@ function AutoGreen.holding(self: any): boolean
     return self.Press ~= nil and self.HoldOk == true
 end
 
+function AutoGreen.pressed(self: any)
+    if self.Press == nil and self.Held == nil and self.PressPending ~= true then
+        self.PressSent = os.clock()
+    end
+end
+
+function AutoGreen.fakes(self: any): boolean
+    if self.TapOn == true or self.Own == true or self.DunkPress == true or self.Held ~= nil then
+        return false
+    end
+    local sent: number? = self.PressSent
+    if not sent or (self.Press == nil and self.PressPending ~= true) then
+        return false
+    end
+    local start: number = sent
+    local seen: number? = self.ShotSeenAt
+    if seen and seen > sent then
+        start = math.max(sent, seen - math.min(Court.Ping, 0.6))
+    end
+    return os.clock() - start < FAKE_WINDOW
+end
+
+function AutoGreen.fake(self: any)
+    self.PressPending = false
+    self.ServerDown = false
+    self:passed()
+end
+
 function AutoGreen.shootCall(self: any, data: any): boolean
     if type(data) ~= "table" then
         return false
     end
     local flag = rawget(data, "Shoot")
     if flag == true then
+        self:pressed()
         self.KeyDown = true
         self.Swallow = false
         self.ServerDown = true
@@ -1553,6 +1586,10 @@ function AutoGreen.shootCall(self: any, data: any): boolean
     if self.Swallow == true then
         self.Swallow = false
         return true
+    end
+    if self:fakes() then
+        self:fake()
+        return false
     end
     if self:holding() then
         if self.Held == nil then
@@ -1902,6 +1939,9 @@ function AutoGreen.attach(self: any, character: any)
         self:sample(character)
     end))
     table.insert(links, character:GetAttributeChangedSignal("Action"):Connect(function()
+        if self.Character == character and character:GetAttribute("Action") == "Shooting" then
+            self.ShotSeenAt = os.clock()
+        end
         if self.Character == character and self.Shot and not liveShot(character, character:GetAttribute("Action"), meters) then
             self.Shot = nil
         end
@@ -1926,6 +1966,7 @@ function AutoGreen.step(self: any, now: number, dt: number)
         self:attach(character)
     end
     self.Armed = on and character ~= nil
+    self.TapOn = self.Read("TapShoot") == true
     self.HasBall = on and Court.HasBall
     self.HoldMode = true
     if self.Hooked then
@@ -2859,6 +2900,11 @@ Changelog.GROUPS = {
 } :: { Group }
 
 Changelog.HISTORY = {
+    {
+        Version = "1.2.3",
+        Date = "November 20, 2026",
+        Lines = { "Performance Improvements" },
+    },
     {
         Version = "1.2.2",
         Date = "November 17, 2026",
@@ -9803,6 +9849,7 @@ local function watch(state: Map, remote: any, ...: any): boolean
     end
     local flag = rawget(data, "Shoot")
     if flag == true then
+        owner.pressed(owner)
         owner.KeyDown = true
         owner.Swallow = false
         owner.ServerDown = true
@@ -9821,6 +9868,10 @@ local function watch(state: Map, remote: any, ...: any): boolean
     if owner.Swallow == true then
         owner.Swallow = false
         return true
+    end
+    if owner.fakes(owner) then
+        owner.fake(owner)
+        return false
     end
     if owner.holding(owner) then
         if owner.Held == nil then
@@ -10434,10 +10485,10 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                                 "button starts the shot and Auto Green",
                                 "lets go on the green for you.",
                                 "",
-                                "Off: a tap shorter than the game's shoot",
-                                "delay stays a pump fake or hop step. Any",
-                                "press the game counts as a shot is held",
-                                "and let go once, on the green.",
+                                "Off: let go early and you get a pump fake",
+                                "or hop step, like normal. Hold past the",
+                                "game's fake point and Auto Green lets go",
+                                "once, on the green.",
                             },
                             Width = 360,
                         },

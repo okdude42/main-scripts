@@ -563,7 +563,11 @@ local function build(OkloUI: any, reload: () -> (), entries: { Registry.Entry },
         else
             kit:solid(x, y, size, size, pal.Panel, size * 0.22, alpha)
             if window.LogoAsset then
-                kit:image(window.LogoAsset, x + size * 0.07, y + size * 0.07, size * 0.86, size * 0.86, 0, alpha, pal.Accent)
+                local art, tint = window.LogoAsset, pal.Accent
+                if window.emblemArt then
+                    art, tint = window:emblemArt(pal.Accent)
+                end
+                kit:image(art, x + size * 0.07, y + size * 0.07, size * 0.86, size * 0.86, 0, alpha, tint)
             else
                 kit:text(string.upper(string.sub(entry.Name, 1, 1)), x + size / 2, y + size / 2, size * 0.45, pal.Sub, true, true)
             end
