@@ -3345,7 +3345,6 @@ Config.DEFAULTS = {
     WalkSpeed = 16,
     NoStun = false,
     NoDebounce = false,
-    NoCold = false,
     ThreePointLine = false,
     DunkZones = false,
     RangeViz = false,
@@ -10358,7 +10357,7 @@ local PRESET_FLAGS = {
     "DribbleGlide", "DribbleGlideSpeed", "DribbleGlideStrength", "DribbleGlideTime", "DribbleEnhancer", "DribbleEnhancerAmount",
     "GatherGlide", "GatherGlideSpeed", "GatherGlideStrength", "GatherGlideTime",
     "ShotGlide", "ShotGlideSpeed", "ShotGlideStrength", "ShotGlideTime",
-    "AlwaysSprint", "FullSpeed", "InfStamina", "CustomSpeed", "WalkSpeed", "NoStun", "NoDebounce", "NoCold",
+    "AlwaysSprint", "FullSpeed", "InfStamina", "CustomSpeed", "WalkSpeed", "NoStun", "NoDebounce",
     "MaxStats", "MaxAcceleration", "MaxBallHandle", "MaxLateral",
     "HideName", "HideEveryone", "HideRemove", "AutoSpot", "AutoQueue",
     "ThreePointLine", "DunkZones", "ShotRangeViz", "RangeViz", "Esp", "EspTeam", "EspStamina", "EspBallOnly", "EspDistance", "EspTextSize",
@@ -10432,7 +10431,6 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                 AutoAnkle = false,
                 DribbleGlide = true, DribbleGlideSpeed = 10, DribbleGlideStrength = 25, DribbleGlideTime = 350,
                 GatherGlide = true, GatherGlideSpeed = 12, GatherGlideStrength = 60, GatherGlideTime = 450,
-                NoCold = true,
                 ThreePointLine = true, DunkZones = true, Esp = true, EspTeam = false, EspStamina = true, EspDistance = 200,
             }), { "Crossover", "Hesitation" }),
         },
@@ -10455,7 +10453,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                 GatherGlide = true, GatherGlideSpeed = 15, GatherGlideStrength = 100, GatherGlideTime = 500,
                 ShotGlide = true, ShotGlideSpeed = 10, ShotGlideStrength = 60, ShotGlideTime = 440,
                 AlwaysSprint = true, FullSpeed = true, InfStamina = true, CustomSpeed = true, WalkSpeed = 16,
-                NoStun = true, NoDebounce = true, NoCold = true,
+                NoStun = true, NoDebounce = true,
                 MaxStats = true, MaxAcceleration = true, MaxBallHandle = true, MaxLateral = true,
                 HideName = true, AutoSpot = true, AutoQueue = true,
                 ThreePointLine = true, DunkZones = true, ShotRangeViz = true, RangeViz = true,
@@ -10476,7 +10474,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                 DribbleGlide = true, DribbleGlideSpeed = 11, DribbleGlideStrength = 40, DribbleGlideTime = 380,
                 GatherGlide = true, GatherGlideSpeed = 14, GatherGlideStrength = 90, GatherGlideTime = 500,
                 ShotGlide = true, ShotGlideSpeed = 9, ShotGlideStrength = 50, ShotGlideTime = 420,
-                FullSpeed = true, NoStun = true, NoCold = true,
+                FullSpeed = true, NoStun = true,
                 ThreePointLine = true, ShotRangeViz = true, RangeViz = true, Esp = true, EspStamina = true, EspBallOnly = true,
             }), { "Crossover", "Hesitation", "BehindBack", "StepBack" }),
         },
@@ -10506,7 +10504,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                 AutoRebound = true, ReboundRange = 13, BallMagnet = true, MagnetRange = 16,
                 ComboMoves = "Big Drop Step", AutoPass = true, PassPressure = 5,
                 GatherGlide = true, GatherGlideSpeed = 13, GatherGlideStrength = 80, GatherGlideTime = 450,
-                NoStun = true, NoDebounce = true, NoCold = true,
+                NoStun = true, NoDebounce = true,
                 ThreePointLine = true, DunkZones = true, RangeViz = true, Esp = true, EspTeam = true, EspStamina = true,
             }), {}),
         },
@@ -10984,8 +10982,8 @@ function Interface.build(ui: any, actions: { [string]: any }?)
             {
                 Title = "No Slowdowns",
                 Text = "Clears what the game slows you down with",
-                Keywords = "status stun debounce cold zone",
-                Controls = { toggle("No Stun", "NoStun"), toggle("No Debounce", "NoDebounce"), toggle("No Cold Zone", "NoCold") },
+                Keywords = "status stun debounce",
+                Controls = { toggle("No Stun", "NoStun"), toggle("No Debounce", "NoDebounce") },
             },
             {
                 Title = "Max Movement Stats",
@@ -12217,9 +12215,6 @@ function Player.step(self: any, now: number)
                 mine:SetAttribute(name, false)
             end
         end
-    end
-    if read("NoCold") == true and mine:GetAttribute("Cold") == true then
-        mine:SetAttribute("Cold", false)
     end
     if read("AlwaysSprint") == true or now < self.WantSprint then
         self:sprint(mine, now)

@@ -2155,8 +2155,7 @@ local SAVED_REGISTRY = [=====[
                             "Always Sprint",
                             "Custom Walkspeed",
                             "No Stun",
-                            "No Debounce",
-                            "No Cold Zone"
+                            "No Debounce"
                         ]
                     },
                     {

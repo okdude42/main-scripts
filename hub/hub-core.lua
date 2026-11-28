@@ -117,8 +117,7 @@ return [==[
                             "Always Sprint",
                             "Custom Walkspeed",
                             "No Stun",
-                            "No Debounce",
-                            "No Cold Zone"
+                            "No Debounce"
                         ]
                     },
                     {
@@ -126,6 +125,75 @@ return [==[
                         "Items": [
                             "Visuals for features",
                             "players and court parts"
+                        ]
+                    }
+                ]
+            }
+        },
+        {
+            "Id": "booga-utilities",
+            "Name": "Booga Utilities",
+            "Category": "Games",
+            "Description": "Gold Farm, Auto Plant, Auto Harvest and more for Booga Booga",
+            "Registry": "__BoogaUtilitiesStop",
+            "HomePlace": 11729688377,
+            "Places": [
+                11729688377,
+                11879754496
+            ],
+            "Status": "live",
+            "Config": {
+                "Id": "booga-utilities",
+                "Name": "Booga Utilities",
+                "Folder": "oklo scripts/boogautilities",
+                "ScriptUrl": "https://raw.githubusercontent.com/okdude42/main-scripts/main/boogautilities/boogautils-core.lua",
+                "Registry": "__BoogaUtilitiesStop",
+                "Width": 879,
+                "Height": 605,
+                "GameName": "Booga Booga",
+                "HomePlace": 11729688377,
+                "Places": "11729688377,11879754496"
+            },
+            "Info": {
+                "Tagline": "Keyless, Gold Farm, Auto Plant, Auto Harvest and more",
+                "Groups": [
+                    {
+                        "Title": "Gold Farm",
+                        "Items": [
+                            "Start Path with Show Path",
+                            "Mine By Detection",
+                            "Gold Hit Aura",
+                            "Coin Press",
+                            "Move Gold To Chest",
+                            "Path Editor",
+                            "Halloween Gold"
+                        ]
+                    },
+                    {
+                        "Title": "Plant Farm",
+                        "Items": [
+                            "Auto Plant",
+                            "Auto Harvest",
+                            "Tween To Plant Box and Bush",
+                            "Custom Move Speed"
+                        ]
+                    },
+                    {
+                        "Title": "Materials",
+                        "Items": [
+                            "Farm Sunfruit",
+                            "Drop Materials"
+                        ]
+                    },
+                    {
+                        "Title": "Utility",
+                        "Items": [
+                            "Auto Open Chest",
+                            "Anti Stuck",
+                            "CPU Mode",
+                            "Lock Camera",
+                            "Auto Start Path",
+                            "Discord Webhook report"
                         ]
                     }
                 ]
