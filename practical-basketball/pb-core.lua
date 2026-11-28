@@ -779,7 +779,7 @@ function AutoDribble.step(self: any, now: number)
     table.clear(picks)
     for _, entry in Config.MOVE_KEYS do
         local move = entry[2]
-        if read("AutoMove" .. move) == true then
+        if read("AutoMove" .. move) == true and not (read("StayInbounds") == true and Court.backsOut(root, move, hand)) then
             table.insert(picks, move)
         end
     end
@@ -3188,6 +3188,10 @@ function Combo.step(self: any, now: number)
     if not keys then
         return
     end
+    if read("ComboInbounds") == true and Court.backsOut(root, chain[self.Index], if mine:GetAttribute("Hand") == "L" then "L" else "R") then
+        self.Seen = true
+        return
+    end
     local sprint = Court.sprintHeld() or mine:GetAttribute("Sprinting") == true
     Court.send(remote, keys[if mine:GetAttribute("Hand") == "L" then "L" else "R"], sprint, Court.heading() or Vector3.zero)
 end
@@ -3363,9 +3367,11 @@ Config.DEFAULTS = {
     PassPressure = 6,
     AutoDribble = false,
     DribbleRange = 7,
+    StayInbounds = false,
     DribbleCombo = false,
     ComboMoves = "Cross Tween",
     ComboGuarded = true,
+    ComboInbounds = false,
     DribbleGlide = false,
     GatherGlide = false,
     ShotGlide = false,
@@ -4913,6 +4919,56 @@ local function courtModels(): any?
     return folder
 end
 
+local boundParts: { any } = {}
+local nextBoundScan = 0
+
+function Court.leavesCourt(from: Vector3, to: Vector3, margin: number): boolean
+    local now = os.clock()
+    if now >= nextBoundScan then
+        nextBoundScan = now + 5
+        table.clear(boundParts)
+        local folder = courtModels()
+        if folder then
+            for _, part in folder:GetDescendants() do
+                local holder = part.Parent
+                if part:IsA("BasePart") and holder and holder.Name == "OutOfBounds" then
+                    table.insert(boundParts, part)
+                end
+            end
+        end
+    end
+    for _, part in boundParts do
+        local half = part.Size / 2
+        for _, point in { (from + to) / 2, to } do
+            local offset = part.CFrame:PointToObjectSpace(point)
+            if math.abs(offset.X) <= half.X + margin and math.abs(offset.Z) <= half.Z + margin then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local BACK_SIDE: { [string]: number } = { StepBack = 0, SnatchBack = 3 }
+local BACK_REACH = 6
+local EDGE_MARGIN = 1.2
+
+function Court.backsOut(root: any, move: string, hand: string): boolean
+    local side = BACK_SIDE[move]
+    if not side then
+        return false
+    end
+    local look: Vector3 = Court.flat(root.CFrame.LookVector)
+    if look.Magnitude < 0.01 then
+        return false
+    end
+    look = look.Unit
+    local right = Vector3.new(-look.Z, 0, look.X)
+    local from: Vector3 = root.Position
+    local to = from - look * BACK_REACH + right * (if hand == "R" then -side else side)
+    return Court.leavesCourt(from, to, EDGE_MARGIN)
+end
+
 local function boxOf(court: any): any?
     local box = courtBoxes[court]
     if box == nil then
@@ -5655,6 +5711,7 @@ local FOLLOW_SLACK = 1.1
 local HOLD_GAP = 0.3
 local DROP_GAP = 0.5
 local DROP_TRIES = 6
+local OWN_KEEP = 1.5
 local RESEND_MIN = 0.35
 local REFRESH = 5
 local STALL_LIMIT = 1.2
@@ -5836,6 +5893,9 @@ end
 function Defense.dropStance(self: any, mine: any, now: number, force: boolean)
     if mine:GetAttribute("HoldingG") ~= true then
         self.Drops = 0
+        if now - self.HoldAt > OWN_KEEP then
+            self.Owned = nil
+        end
         return
     end
     local owned = self.Owned == mine
@@ -6643,7 +6703,7 @@ function Defense.run(self: any, now: number, dt: number)
         if guardOn and Court.walking(mine) then
             self.Halted = true
         end
-        self.Guarding = mine:GetAttribute("HoldingG") == true
+        self.Guarding = mine:GetAttribute("HoldingG") == true and (guardOn or self.Owned == mine)
         local action = Court.Action
         if Court.walking(mine) or Court.Stopped or Court.Dead then
             self:dropStance(mine, now, true)
@@ -10709,6 +10769,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                 Keywords = "auto dribble moves when guarded random select choose pick which moves",
                 Controls = {
                     slider("Guarded Distance", "DribbleRange", 3, 15, 1, studs),
+                    toggle("Stay Inbounds", "StayInbounds"),
                     note("never the same move twice in a row. it waits while loop combo is on"),
                 },
             },
@@ -10774,6 +10835,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                     toggle("Loop Combo", "DribbleCombo"),
                     toggle("Stop After One Loop", "ComboOnce"),
                     toggle("Only When Guarded", "ComboGuarded"),
+                    toggle("Stay Inbounds", "ComboInbounds"),
                     note("only when guarded uses guarded distance from the auto dribble card"),
                 },
             },

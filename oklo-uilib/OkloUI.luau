@@ -6221,11 +6221,11 @@ local function drawContent(app: App, tab: { [string]: any }, section: { [string]
     Painter.text(cutFooter(app.Options.Footer, 11 * app.TextScale, footerLimit), app:pos(footerX, footerY), 11 * app.TextScale, footerColor, text * (1 - statusShown), 5, false, true)
     if app.FooterOld ~= nil and swap < 0.995 then
         local rise = Vector2.new(0, -6 * swap * app.Scale)
-        Painter.text(cutFooter(app.FooterOld, 11 * app.TextScale, footerLimit), app:pos(footerX, footerY) + rise, 11 * app.TextScale, pal.Accent, text * statusShown * (1 - swap) * (1 - swap), 5, false, true)
+        Painter.text(cutFooter(app.FooterOld, 11 * app.TextScale, footerLimit), app:pos(footerX, footerY) + rise, 11 * app.TextScale, pal.Ink, text * statusShown * (1 - swap) * (1 - swap), 5, false, true)
     end
     if app.FooterStatus then
         local settle = Vector2.new(0, 6 * (1 - swap) * app.Scale)
-        Painter.text(cutFooter(app.FooterStatus, 11 * app.TextScale, footerLimit), app:pos(footerX, footerY) + settle, 11 * app.TextScale, pal.Accent, text * statusShown * (if app.FooterOld ~= nil then swap * swap else 1), 5, false, true)
+        Painter.text(cutFooter(app.FooterStatus, 11 * app.TextScale, footerLimit), app:pos(footerX, footerY) + settle, 11 * app.TextScale, pal.Ink, text * statusShown * (if app.FooterOld ~= nil then swap * swap else 1), 5, false, true)
     end
     Painter.scope("content:count")
     Painter.text(countText, app:pos(cx + cw - 4, footerY) - Vector2.new(countWidth / 2, 0), 11 * app.TextScale, footerColor, text * alpha, 5, true, true)
@@ -7654,7 +7654,7 @@ local function homeChip(app: App, centerX: number, y: number, alpha: number)
     Painter.text(head, whole(app:pos(x + 14, middle)), size, Color.lerp(pal.Sub, pal.Text, 0.5 + 0.4 * hover), app.Alpha.Text * alpha, Z_NAV_TEXT, false, true)
     local badgeAt, badgeBox = whole(app:pos(x + 14 + headW + 8, y + 5)), whole(app:size(badgeW, 16))
     Painter.rect(badgeAt, badgeBox, pal.Accent, app.Alpha.Btn * alpha * 0.18, Z_NAV, badgeBox.Y / 2, true)
-    Painter.text(version, whole(badgeAt + badgeBox / 2), size - 1, pal.Accent, app.Alpha.Text * alpha, Z_NAV_TEXT, true, true)
+    Painter.text(version, whole(badgeAt + badgeBox / 2), size - 1, pal.Ink, app.Alpha.Text * alpha, Z_NAV_TEXT, true, true)
     Painter.scope(nil)
     tip(app, key, "What's new", position + Vector2.new(box.X / 2, 0))
     if not app.Modal and alpha > 0.5 then
@@ -7799,7 +7799,7 @@ local function shellContent(app: App, tab: { [string]: any }, section: { [string
         local size = math.floor(11 * app.TextScale + 0.5)
         local shown = cutFooter(app.FooterStatus, size, (mw - 80) * app.Unit)
         Painter.scope("shell:status")
-        Painter.text(shown, whole(app:pos(x0 + 18, m.Height - 13)), size, if noticed then pal.Accent else pal.Sub, text * statusShown * 0.9, Z_NAV_TEXT, false, true)
+        Painter.text(shown, whole(app:pos(x0 + 18, m.Height - 13)), size, if noticed then pal.Ink else pal.Sub, text * statusShown * 0.9, Z_NAV_TEXT, false, true)
         Painter.scope(nil)
     end
 
@@ -9334,7 +9334,7 @@ function Farm.draw(app: App, now: number)
         local statusPos, statusSize = at(PAD, y), Vector2.new(math.floor(inner * unit), math.floor(STATUS_HEIGHT * unit))
         Painter.rect(statusPos, statusSize, Color.lerp(card, pal.Accent, 0.08), back, Z_CARD, 22)
         local room = (inner - 28) * unit
-        Painter.text(fit(info.Status, font(12), room), statusPos + Vector2.new(math.floor(14 * unit), statusSize.Y / 2), font(12), pal.Accent, text, Z_TEXT, false, true)
+        Painter.text(fit(info.Status, font(12), room), statusPos + Vector2.new(math.floor(14 * unit), statusSize.Y / 2), font(12), pal.Ink, text, Z_TEXT, false, true)
         y += STATUS_HEIGHT + 10
     end
 
@@ -9364,7 +9364,7 @@ function Farm.draw(app: App, now: number)
         Painter.border(boxPos, boxSize, 18 * Painter.corner(), line, back * 0.5, Z_CARD, 1)
         Painter.rect(boxPos, boxSize, card, back, Z_CARD, 18)
         local x = PAD + place.x
-        Painter.text(string.upper(place.card.Title), at(x + 14, y + place.y + 17), font(11), pal.Accent, text, Z_TEXT, false, true)
+        Painter.text(string.upper(place.card.Title), at(x + 14, y + place.y + 17), font(11), pal.Ink, text, Z_TEXT, false, true)
         Painter.rect(at(x + 14, y + place.y + CARD_HEAD - 7), Vector2.new(math.floor((place.w - 28) * unit), 1), pal.Off, back * 0.7, Z_CARD, 0, true)
         for index, row in place.card.Rows do
             local rowY = y + place.y + CARD_HEAD + (index - 1) * ROW_HEIGHT + ROW_HEIGHT / 2 + 2
@@ -9403,7 +9403,7 @@ function Farm.draw(app: App, now: number)
             Painter.text(value, pos, size, color, t, Z_TEXT, false, true)
         end
         local room = (width - 28) * unit
-        put(string.upper(widget.Title), 14, 17, font(11), pal.Accent)
+        put(string.upper(widget.Title), 14, 17, font(11), pal.Ink)
         local head = 31
         if widget.Sub ~= nil then
             put(fit(widget.Sub, font(11), room), 14, 35, font(11), dim)
@@ -11706,16 +11706,16 @@ local function watermark(app: App, overlay: App, rawDt: number)
     x += titleWidth + gap
     line(x)
     x += gap + 1
-    text(version, x, pal.Accent)
+    text(version, x, pal.Ink)
     x += versionWidth + gap
     line(x)
     x += gap + 1
-    text(fps, x, pal.Accent)
+    text(fps, x, pal.Ink)
     text(" FPS", x + slotFps, pal.Sub)
     x += slotFps + unitFps + gap
     line(x)
     x += gap + 1
-    text(ms, x, pal.Accent)
+    text(ms, x, pal.Ink)
     text(" ms", x + slotMs, pal.Sub)
     x += slotMs + unitMs + gap
     line(x)
@@ -12874,6 +12874,7 @@ export type Colors = {
     Disabled: Color3,
     AccentText: Color3,
     Accent: Color3,
+    Ink: Color3,
     Light: number,
     Pick: number,
     Well: Color3,
@@ -12910,6 +12911,16 @@ local function readable(accent: Color3, text: Color3, light: number): Color3
     local low = math.min(accent.R, accent.G, accent.B)
     local pale = math.clamp((0.299 * accent.R + 0.587 * accent.G + 0.114 * accent.B - 0.6) / 0.25, 0, 1) * math.clamp(1 - (high - low) / 0.2, 0, 1)
     return Color.lerp(accent, text, light * pale)
+end
+
+local function brightness(color: Color3): number
+    return 0.2126 * color.R ^ 2.2 + 0.7152 * color.G ^ 2.2 + 0.0722 * color.B ^ 2.2
+end
+
+local function ink(accent: Color3, back: Color3, text: Color3): Color3
+    local first, second = brightness(accent) + 0.05, brightness(back) + 0.05
+    local ratio = math.max(first, second) / math.min(first, second)
+    return Color.lerp(accent, text, math.clamp((3.2 - ratio) / 0.6, 0, 1))
 end
 
 function Palette.glide(state: { [string]: any }, colorKeys: { [string]: boolean }, dt: number)
@@ -12993,11 +13004,14 @@ function Palette.compute(state: { [string]: any }, dt: number): Colors
         Disabled = Color.lerp(disabled, Color.lerp(set.Sub, set.Main, 0.5), light),
         AccentText = accentText,
         Accent = readable(state.AccentCol, Color.lerp(text, set.Text, light), light),
+        Ink = WHITE,
         Light = light,
         Pick = pick,
         Well = Color.lerp(Color.lerp(panel, main, if pure then 1 else 0.35), set.Main, light),
         Plain = if (presetOf :: any).Base == true and state.ThemeName ~= "Custom" then 1 else 0,
     }
+
+    target.Ink = ink(target.Accent, target.Panel, target.Text)
 
     local shown: Colors? = state.PaletteShown
     if not shown then
@@ -13013,6 +13027,7 @@ function Palette.compute(state: { [string]: any }, dt: number): Colors
     shown.Disabled = Color.lerp(shown.Disabled, target.Disabled, factor)
     shown.AccentText = Color.lerp(shown.AccentText, target.AccentText, factor)
     shown.Accent = target.Accent
+    shown.Ink = ink(shown.Accent, shown.Panel, shown.Text)
     shown.Light = light
     shown.Plain += (target.Plain - shown.Plain) * factor
     shown.Well = Color.lerp(shown.Well, target.Well, factor)
@@ -14354,7 +14369,7 @@ Builtin.configCode = {
                 })
             end)
         end
-        kit:swapText("config:note", state.CodeNote or "", EDGE, top + CODE_BOX + GAP + LINE / 2, 11, pal.Accent, false, true)
+        kit:swapText("config:note", state.CodeNote or "", EDGE, top + CODE_BOX + GAP + LINE / 2, 11, pal.Ink, false, true)
         local width = if importing then (kit.Width - EDGE * 2 - GAP) / 2 else kit.Width - EDGE * 2
         local y = kit.Height - EDGE - BUTTON
         local hasCode = code ~= ""
@@ -14993,7 +15008,7 @@ end
 function Kit.title(self: Self, title: string, x: number?)
     local pal = self.App.Pal
     local left = x or EDGE
-    self:text(title, left, TITLE_Y, 15, pal.Accent, false, true)
+    self:text(title, left, TITLE_Y, 15, pal.Ink, false, true)
 end
 
 function Kit.header(self: Self, title: string, subtitle: string?, onClose: () -> (), onBack: (() -> ())?): number
@@ -18237,7 +18252,7 @@ local function drawBind(app: App, spec: Spec, boxPos: Vector2, boxSize: Vector2,
         Painter.border(pressedPos, pressedSize, round, pal.Accent, (0.45 + 0.45 * pulse) * app.Alpha.Btn * fx.Alpha, Z_CONTROL_TEXT, 1.5)
     end
     local label = if capture then "press..." elseif empty then "+" else bound
-    local textColor = if capture then pal.Accent elseif empty then Color.lerp(pal.Sub, pal.Main, 0.35) else Color.lerp(pal.Text, pal.Accent, 0.35 * clamp01(hover))
+    local textColor = if capture then pal.Ink elseif empty then Color.lerp(pal.Sub, pal.Main, 0.35) else Color.lerp(pal.Text, pal.Accent, 0.35 * clamp01(hover))
     Painter.text(label, pressedPos + pressedSize / 2, 11 * app.TextScale, textColor, app.Alpha.Text * fx.Alpha, Z_CONTROL_TEXT, true, true)
     region(app, key, position, size, function()
         app:beginBindCapture(spec.flag)
@@ -18716,7 +18731,7 @@ end
 function Widgets.text(app: App, spec: Spec, x: number, y: number, width: number, fx: Fx)
     local pal = app.Pal
     local size = spec.size or 13
-    local color = if typeof(spec.color) == "Color3" then spec.color elseif spec.accent then pal.Accent elseif spec.bold then pal.Text else pal.Sub
+    local color = if typeof(spec.color) == "Color3" then spec.color elseif spec.accent then pal.Ink elseif spec.bold then pal.Text else pal.Sub
     local label = spec.text
     if spec.label then
         label = labelOf(app, spec)
@@ -18767,7 +18782,7 @@ function Widgets.bindrow(app: App, spec: Spec, x: number, y: number, width: numb
     Painter.rect(pressedPosition, pressedSize, Color.lerp(pal.Panel, pal.Text, 0.08 + 0.05 * clamp01(hover)), app.Alpha.Text * fx.Alpha, Z_CONTROL, pressedSize.Y / 2, true)
     Painter.border(pressedPosition, pressedSize, pressedSize.Y / 2, pal.Text, 0.08 * app.Alpha.Text * fx.Alpha, Z_CONTROL, 1)
     local label = if capture then "press..." else app:shortKey(entry.Key)
-    local textColor = if capture then pal.Accent else Color.lerp(pal.Sub, pal.Accent, 0.35 * clamp01(hover))
+    local textColor = if capture then pal.Ink else Color.lerp(pal.Sub, pal.Accent, 0.35 * clamp01(hover))
     Painter.text(label, pressedPosition + pressedSize / 2, 11 * app.TextScale, textColor, app.Alpha.Text * fx.Alpha, Z_CONTROL_TEXT, true, true)
     region(app, chipKey, chipPosition, chipSize, function()
         app:beginBindCapture(entry.Flag)
