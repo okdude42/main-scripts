@@ -1106,7 +1106,6 @@ local Config: typeof(require("./config")) = import("config")
 local Court: typeof(require("./court")) = import("court")
 local Env: typeof(require("./env")) = import("env")
 local Hook: typeof(require("./hook")) = import("hook")
-local Tune: typeof(require("./greentune")) = import("greentune")
 
 local AutoGreen = {}
 AutoGreen.__index = AutoGreen
@@ -1225,13 +1224,13 @@ function AutoGreen.new(read: (string) -> any, notify: (string) -> ()): any
         Feedback = nil :: any,
         Stats = { Total = 0, Perfect = 0, Streak = 0, Last = "-" },
         Rates = {} :: { [string]: number },
-        Tuner = Tune.new(),
         Migrated = false,
         StatsText = nil :: any,
         ServerDown = false,
         TeamBallAt = -math.huge,
         TapConvert = nil :: any,
         TapOn = false,
+        FakeOn = false,
         PressSent = nil :: any,
         ShotSeenAt = nil :: any,
         PlantUntil = nil :: any,
@@ -1249,11 +1248,12 @@ function AutoGreen.seesCalls(self: any): boolean
 end
 
 local PING_FLOOR = 0.027
-local OLD_FLOOR = 0.012
 local PING_KEY = "%lead"
 local VERSION_KEY = "@v"
-local STORE_VERSION = 2
-local BIAS_LIMIT = 0.25
+local STORE_VERSION = 3
+local BIAS_LIMIT = 0.08
+local BIAS_KEEP = 0.97
+local CALIBRATION = { [1] = 0.018, [2] = 0.009, [3] = 0.0035, [6] = -0.0035, [7] = -0.009, [8] = -0.018 }
 
 local function currentPing(): number
     local ping = Court.PingSteady
@@ -1278,12 +1278,7 @@ function AutoGreen.migrate(self: any)
     if store[VERSION_KEY] == STORE_VERSION then
         return
     end
-    local shift = OLD_FLOOR - PING_FLOOR
-    local scale = store[PING_KEY]
     store[PING_KEY] = nil
-    if type(scale) == "number" and scale == scale then
-        shift += (1 - math.clamp(scale, 0.5, 1.4)) * currentPing()
-    end
     local keys: { string } = {}
     for key, value in store do
         if type(key) == "string" and string.sub(key, 1, 1) == "~" and type(value) == "number" then
@@ -1291,7 +1286,7 @@ function AutoGreen.migrate(self: any)
         end
     end
     for _, key in keys do
-        store[key] = math.clamp(store[key] + shift, -BIAS_LIMIT, BIAS_LIMIT)
+        store[key] = nil
     end
     store[VERSION_KEY] = STORE_VERSION
     Env.writeJson(PEAK_FILE, store)
@@ -1441,8 +1436,6 @@ function AutoGreen.release(self: any)
     self.NextPlan = {
         Kind = key,
         Clean = shot.ReleaseAt ~= nil and shot.Timed == true and shot.Sloppy == nil and steady,
-        Lead = 0 - self:bias(key or ""),
-        Ping = currentPing(),
     }
     self:send()
 end
@@ -1532,7 +1525,7 @@ function AutoGreen.pressed(self: any)
 end
 
 function AutoGreen.fakes(self: any): boolean
-    if self.TapOn == true or self.Own == true or self.DunkPress == true or self.Held ~= nil then
+    if self.FakeOn ~= true or self.TapOn == true or self.Own == true or self.DunkPress == true or self.Held ~= nil then
         return false
     end
     local sent: number? = self.PressSent
@@ -1849,24 +1842,18 @@ function AutoGreen.bias(self: any, key: string): number
     return if type(value) == "number" then value else 0
 end
 
-function AutoGreen.calibrate(self: any, kind: string?, timing: number, applied: number?, ping: number?)
-    if not kind or kind == "" or self.Read("AutoCalibrate") == false then
+function AutoGreen.calibrate(self: any, kind: string?, timing: number)
+    local step = CALIBRATION[timing]
+    if not kind or kind == "" or not step or self.Read("AutoCalibrate") == false then
         return
     end
-    if type(timing) ~= "number" or timing < 1 or timing > 8 or timing % 1 ~= 0 then
-        return
-    end
-    local store = learned()
-    local key = "~" .. kind
     local stored = self:bias(kind)
-    local before = if type(applied) == "number" then applied else 0 - stored
-    local lead = self.Tuner:observe(kind, timing, before, ping, 0 - stored)
-    store[key] = math.clamp(0 - lead, -BIAS_LIMIT, BIAS_LIMIT)
+    local store = learned()
+    store["~" .. kind] = math.clamp(stored * BIAS_KEEP + step, -BIAS_LIMIT, BIAS_LIMIT)
     Env.writeJson(PEAK_FILE, store)
 end
 
 function AutoGreen.resetCalibration(self: any)
-    self.Tuner:reset()
     local store = learned()
     local keys: { string } = {}
     for key, value in store do
@@ -1887,7 +1874,7 @@ function AutoGreen.rated(self: any, timing: number)
     local plan: any = self.Planned
     self.Planned = nil
     if mine and plan and plan.Clean and plan.Kind then
-        self:calibrate(plan.Kind, timing, plan.Lead, plan.Ping)
+        self:calibrate(plan.Kind, timing)
     end
     if shot and shot.Kind and timing == TIMING_PERFECT and not self:peak(shot.Kind) then
         local store = learned()
@@ -1967,6 +1954,7 @@ function AutoGreen.step(self: any, now: number, dt: number)
     end
     self.Armed = on and character ~= nil
     self.TapOn = self.Read("TapShoot") == true
+    self.FakeOn = self.Read("PumpFake") == true
     self.HasBall = on and Court.HasBall
     self.HoldMode = true
     if self.Hooked then
@@ -3295,7 +3283,7 @@ Config.PARENT = {
     BlockDribbleKeys = "MoveKeys",
     PadSize = "MovePad", PadOpacity = "MovePad", PadMoveAll = "MovePad",
     ComboOnce = "DribbleCombo", ComboGuarded = "DribbleCombo",
-    TapShoot = "AutoGreen", AutoCalibrate = "AutoGreen", RimFront = "AutoGreen", NotifyRelease = "AutoGreen", SafeMode = "AutoGreen",
+    TapShoot = "AutoGreen", PumpFake = "AutoGreen", AutoCalibrate = "AutoGreen", RimFront = "AutoGreen", NotifyRelease = "AutoGreen", SafeMode = "AutoGreen",
     AutoPing = "AutoGreen", PlantedShot = "AutoShoot",
     StealAlways = "AutoSteal",
     AntiAnkle = "AutoGuard",
@@ -3311,6 +3299,7 @@ Config.DEFAULTS = {
     AutoCalibrate = true,
     SafeMode = false,
     TapShoot = false,
+    PumpFake = false,
     LayupGreen = true,
     RimFront = true,
     NotifyRelease = false,
@@ -8314,260 +8303,6 @@ end
 
 return GreenNote
 end
-modules["greentune"] = function(...)
-
-local Tune = {}
-Tune.__index = Tune
-
-type Map = { [string]: any }
-
-local STEP = 0.004
-local LOW = -0.25
-local COUNT = 126
-local HALF = 4
-local BLUR = 0.007
-local OUTLIER = 0.08
-local TAIL = 0.08
-local HYSTERESIS = 0.08
-local GAIN = 1
-local LONGEST = 0.15
-local SURPRISE = 0.2
-local STRIKES = 2
-local SURGE = 40
-local PROBE = 0.01
-local PROBE_AFTER = 3
-local HISTORY = 6
-
-local PERFECT = 0.0165
-local EARLY_GOOD = -0.045
-local LATE_GOOD = 0.082
-local EARLY_SLIGHT = -0.068
-local EARLY_FAR = -0.135
-local LATE_FAR = 0.2
-local LATE_WORST = 0.3
-
-local function logistic(z: number): number
-    if z > 20 then
-        return 1
-    elseif z < -20 then
-        return 0
-    end
-    return 1 / (1 + math.exp(-1.7 * z))
-end
-
-local function inside(x: number, low: number, high: number): number
-    local above = if low == -math.huge then 1 else logistic((x - low) / BLUR)
-    local below = if high == math.huge then 0 else logistic((x - high) / BLUR)
-    return above - below
-end
-
-local function likelihood(class: number, x: number): number
-    local share: number
-    if class == 5 then
-        share = inside(x, -PERFECT, PERFECT)
-    elseif class == 4 then
-        share = inside(x, EARLY_GOOD, -PERFECT) + inside(x, PERFECT, LATE_GOOD)
-    elseif class == 3 then
-        share = inside(x, EARLY_SLIGHT, EARLY_GOOD)
-    elseif class == 2 then
-        share = inside(x, EARLY_FAR, EARLY_SLIGHT)
-    elseif class == 1 then
-        share = inside(x, -math.huge, EARLY_FAR)
-    elseif class == 6 then
-        share = inside(x, LATE_GOOD, LATE_FAR)
-    elseif class == 7 then
-        share = inside(x, LATE_FAR, LATE_WORST)
-    else
-        share = inside(x, LATE_WORST, math.huge)
-    end
-    return (1 - OUTLIER) * share + OUTLIER / 8
-end
-
-Tune.likelihood = likelihood
-
-local function binOf(lead: number): number
-    return math.clamp(math.floor((lead - LOW) / STEP + 0.5) + 1, 1, COUNT)
-end
-
-local function leadOf(bin: number): number
-    return LOW + (bin - 1) * STEP
-end
-
-local function bell(centre: number, sigma: number): { number }
-    local list: { number } = table.create(COUNT, 0)
-    local sum = 0
-    for index = 1, COUNT do
-        local z = (leadOf(index) - centre) / sigma
-        local value = math.exp(-0.5 * z * z)
-        list[index] = value
-        sum += value
-    end
-    if sum <= 0 then
-        for index = 1, COUNT do
-            list[index] = 1 / COUNT
-        end
-        return list
-    end
-    for index = 1, COUNT do
-        list[index] /= sum
-    end
-    return list
-end
-
-local function prior(centre: number, sigma: number): { number }
-    local near = bell(centre, sigma)
-    local far = bell(centre, 0.09)
-    for index = 1, COUNT do
-        near[index] = 0.88 * near[index] + 0.12 * far[index]
-    end
-    return near
-end
-
-local function blur(list: { number }, passes: number)
-    for _ = 1, passes do
-        local carry = list[1]
-        for index = 1, COUNT do
-            local here = list[index]
-            local after = if index < COUNT then list[index + 1] else here
-            list[index] = 0.25 * carry + 0.5 * here + 0.25 * after
-            carry = here
-        end
-    end
-end
-
-function Tune.new(): any
-    return setmetatable({ Kinds = {}, Recent = nil }, Tune)
-end
-
-function Tune.reset(self: any)
-    table.clear(self.Kinds)
-    self.Recent = nil
-end
-
-function Tune.state(self: any, kind: string, centre: number?): any
-    local kinds: Map = self.Kinds
-    local state = kinds[kind]
-    if not state then
-        local start = centre or self.Recent or 0
-        state = { P = prior(start, if centre then 0.022 else 0.035), B = start, Ping = nil, N = 0, Strikes = 0, History = {} }
-        kinds[kind] = state
-    end
-    return state
-end
-
-function Tune.forget(self: any, kind: string)
-    self.Kinds[kind] = nil
-end
-
-function Tune.lead(self: any, kind: string): number?
-    local state = self.Kinds[kind]
-    return if state then state.B else nil
-end
-
-function Tune.observe(self: any, kind: string, class: number, applied: number, ping: number?, centre: number?): number
-    local state = self:state(kind, centre)
-    local list: { number } = state.P
-    local passes = 1
-    if ping and state.Ping then
-        local moved = math.abs(ping - state.Ping)
-        if moved > 0.02 then
-            local sigma = 0.1 * moved
-            passes += math.min(80, math.floor((sigma / STEP) ^ 2 * 2))
-        end
-    end
-    if state.Strikes >= STRIKES then
-        passes += SURGE
-    end
-    if ping then
-        state.Ping = ping
-    end
-    blur(list, passes)
-    local sum = 0
-    for index = 1, COUNT do
-        local value = (1 - TAIL) * list[index] + TAIL / COUNT
-        value *= likelihood(class, leadOf(index) - applied)
-        list[index] = value
-        sum += value
-    end
-    state.Strikes = if sum < SURPRISE then state.Strikes + 1 else 0
-    if sum < 1e-12 then
-        state.P = prior(applied, 0.05)
-        list = state.P
-    else
-        for index = 1, COUNT do
-            list[index] /= sum
-        end
-    end
-    local best, bestMass = 1, -1
-    local mass: { number } = table.create(COUNT, 0)
-    local running = 0
-    local prefix: { number } = table.create(COUNT + 1, 0)
-    for index = 1, COUNT do
-        running += list[index]
-        prefix[index + 1] = running
-    end
-    for index = 1, COUNT do
-        local first = math.max(1, index - HALF)
-        local last = math.min(COUNT, index + HALF)
-        local value = prefix[last + 1] - prefix[first]
-        mass[index] = value
-        local nearer = math.abs(leadOf(index) - applied) < math.abs(leadOf(best) - applied)
-        if value > bestMass + 1e-9 or (math.abs(value - bestMass) <= 1e-9 and nearer) then
-            best = index
-            bestMass = value
-        end
-    end
-    local at = binOf(applied)
-    local target = applied
-    if mass[best] - mass[at] >= HYSTERESIS then
-        local first = math.max(1, best - HALF)
-        local last = math.min(COUNT, best + HALF)
-        local total, weighted = 0, 0
-        for index = first, last do
-            total += list[index]
-            weighted += list[index] * leadOf(index)
-        end
-        target = if total > 0 then weighted / total else leadOf(best)
-    end
-    local current: number = state.B
-    local history: { number } = state.History
-    table.insert(history, class)
-    if #history > HISTORY then
-        table.remove(history, 1)
-    end
-    if target == applied then
-        local goods = 0
-        for _, past in history do
-            if past == 4 then
-                goods += 1
-            end
-        end
-        if goods >= PROBE_AFTER then
-            local early, late = 0, 0
-            for index = 1, COUNT do
-                if leadOf(index) < applied then
-                    early += list[index]
-                else
-                    late += list[index]
-                end
-            end
-            target = applied + (if late >= early then PROBE else -PROBE)
-            table.clear(history)
-        end
-    else
-        table.clear(history)
-    end
-    local step = math.clamp(GAIN * (target - current), -LONGEST, LONGEST)
-    local limit = leadOf(COUNT) - STEP
-    local nextLead = math.clamp(current + step, LOW + STEP, limit)
-    state.B = nextLead
-    state.N += 1
-    self.Recent = nextLead
-    return nextLead
-end
-
-return Tune
-end
 modules["hidename"] = function(...)
 
 local HideName = {}
@@ -10344,7 +10079,7 @@ local function delay(value: number): string
 end
 
 local PRESET_FLAGS = {
-    "AutoGreen", "TapShoot", "PerfectChance", "AutoCalibrate", "LayupGreen", "RimFront",
+    "AutoGreen", "TapShoot", "PumpFake", "PerfectChance", "AutoCalibrate", "LayupGreen", "RimFront",
     "OpenShot", "OpenShotNumber", "OpenShotGlow", "GlowStrength", "OpenShotBall", "ContestRange", "ContestStyle", "ContestWho", "ContestFoeMark",
     "AutoShoot", "ShootRange", "ShootDelay", "OpenOnly", "OpenRange", "IgnoreContest", "MaxContest", "MinShot", "MaxShot", "PlantedShot",
     "AutoDunk", "DunkType", "DunkMove", "DunkRange", "DunkOpenOnly",
@@ -10578,10 +10313,28 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                                 "button starts the shot and Auto Green",
                                 "lets go on the green for you.",
                                 "",
-                                "Off: let go early and you get a pump fake",
+                                "Off: a tap shorter than the game's shoot",
+                                "delay stays a pump fake or hop step. Any",
+                                "press the game counts as a shot is held",
+                                "and let go once, on the green.",
+                            },
+                            Width = 360,
+                        },
+                    },
+                    {
+                        Name = "Pump Fake",
+                        Flag = "PumpFake",
+                        Default = defaults.PumpFake,
+                        Keywords = "pump fake hop step let go early",
+                        Info = {
+                            Title = "Pump Fake",
+                            Lines = {
+                                "Let go early and you get a pump fake",
                                 "or hop step, like normal. Hold past the",
                                 "game's fake point and Auto Green lets go",
                                 "once, on the green.",
+                                "",
+                                "Does nothing while Tap To Shoot is on.",
                             },
                             Width = 360,
                         },
