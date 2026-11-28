@@ -4919,25 +4919,60 @@ local function courtModels(): any?
     return folder
 end
 
-local boundParts: { any } = {}
+local boundSets: { any } = {}
 local nextBoundScan = 0
 
-function Court.leavesCourt(from: Vector3, to: Vector3, margin: number): boolean
+local function scanBounds()
+    table.clear(boundSets)
+    local folder = courtModels()
+    if not folder then
+        return
+    end
+    for _, holder in folder:GetDescendants() do
+        if holder.Name ~= "OutOfBounds" then
+            continue
+        end
+        local parts: { any } = {}
+        local low: Vector3? = nil
+        local high: Vector3? = nil
+        for _, part in holder:GetChildren() do
+            if not part:IsA("BasePart") then
+                continue
+            end
+            local frame, half = part.CFrame, part.Size / 2
+            local reach = frame.RightVector:Abs() * half.X + frame.UpVector:Abs() * half.Y + frame.LookVector:Abs() * half.Z
+            local least, most = part.Position - reach, part.Position + reach
+            low = if low then low:Min(least) else least
+            high = if high then high:Max(most) else most
+            table.insert(parts, part)
+        end
+        if low and high then
+            table.insert(boundSets, { Center = (low + high) / 2, Parts = parts })
+        end
+    end
+end
+
+local function boundsAt(position: Vector3): { any }
     local now = os.clock()
     if now >= nextBoundScan then
         nextBoundScan = now + 5
-        table.clear(boundParts)
-        local folder = courtModels()
-        if folder then
-            for _, part in folder:GetDescendants() do
-                local holder = part.Parent
-                if part:IsA("BasePart") and holder and holder.Name == "OutOfBounds" then
-                    table.insert(boundParts, part)
-                end
-            end
+        scanBounds()
+    end
+    local parts: { any } = {}
+    local best = math.huge
+    for _, set in boundSets do
+        local offset: Vector3 = set.Center - position
+        local distance = offset.X * offset.X + offset.Z * offset.Z
+        if distance < best then
+            best = distance
+            parts = set.Parts
         end
     end
-    for _, part in boundParts do
+    return parts
+end
+
+function Court.leavesCourt(from: Vector3, to: Vector3, margin: number): boolean
+    for _, part in boundsAt(from) do
         local half = part.Size / 2
         for _, point in { (from + to) / 2, to } do
             local offset = part.CFrame:PointToObjectSpace(point)
