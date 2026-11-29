@@ -12209,15 +12209,15 @@ local function customization(window: Window)
     section:list({
         Title = "LOOK",
         Items = {
-            button("Theme", "Colors of the whole menu", function(target: Window): string
+            button("Theme", "The look of the entire UI", function(target: Window): string
                 return tostring(target.State.ThemeName)
             end, function()
                 window:togglePopup("themes")
             end, "color appearance"),
-            { Title = "Menu Size", Text = "Bigger or smaller", Keywords = "scale", Controls = { { Type = "Slider", StateKey = "UIScale", Min = 0.50, Max = 1.50, Float = true } } },
-            toggle("UI Opacity", "Show the game behind the menu", "Transparent", performanceOff),
-            { Title = "UI Opacity Amount", Text = "How solid the menu is", Keywords = "transparency see through", Disabled = seeThroughLocked, Controls = { { Type = "Slider", StateKey = "UITrans", Min = 0, Max = 1, Float = true } } },
-            toggle("Less Motion", "UI will have less animated areas", "ReduceMotion"),
+            { Title = "Menu Size", Text = "The scale of the UI", Keywords = "scale", Controls = { { Type = "Slider", StateKey = "UIScale", Min = 0.50, Max = 1.50, Float = true } } },
+            toggle("UI Opacity", "The opacity of the UI", "Transparent", performanceOff),
+            { Title = "UI Opacity Amount", Text = "The amount for opacity", Keywords = "transparency see through", Disabled = seeThroughLocked, Controls = { { Type = "Slider", StateKey = "UITrans", Min = 0, Max = 1, Float = true } } },
+            toggle("Less Motion", "Minimal amount of animations are used", "ReduceMotion"),
             button("Reset to Defaults", "This will reset colors, size and all visuals back to default", "Reset", function()
                 window:resetAppearance()
             end),
@@ -12274,13 +12274,13 @@ local function general(window: Window)
     section:list({
         Title = "MENU",
         Items = {
-            button("Menu Key", "Opens and closes the menu", keyName, function()
+            button("Menu Keybind", "Keybind to show or hide the UI", keyName, function()
                 window:beginCapture(window.CAPTURE_PREFIX .. "Keybind", function(key: string)
                     window.State.Keybind = key
                 end)
             end, "keybind hide show"),
-            toggle("Notifications", "Small pop ups when things change", "ToggleNotifications"),
-            toggle("Watermark", "The name tag on your screen", "WatermarkEnabled"),
+            toggle("Notifications", "Shows a notification when settings are changed", "ToggleNotifications"),
+            toggle("Watermark", "Shows a watermark with useful info top left", "WatermarkEnabled"),
             button("Menu Place", "Put the menu back in the middle", "Reset", function()
                 window:resetWindow()
             end, "reset window position size"),
@@ -12289,9 +12289,9 @@ local function general(window: Window)
     section:list({
         Title = "START UP",
         Items = {
-            toggle("Start Hidden", "Runs with the menu closed", "StartHidden"),
-            toggle("Auto Reload", "Runs again after you switch servers", "AutoReload"),
-            toggle("Fast Loader", "Skips the loading animation", "FasterLoader"),
+            toggle("Start Hidden", "When executed the UI is automatically hidden", "StartHidden"),
+            toggle("Auto Load on Redirections", "The script will auto load when server hop or changed game", "AutoReload"),
+            toggle("Faster Loader", "The loader will use the fast animation variant to load much faster", "FasterLoader"),
         },
     })
     local function anyBound(): boolean
