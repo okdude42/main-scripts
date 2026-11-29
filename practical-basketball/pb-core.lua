@@ -1069,6 +1069,9 @@ function AutoDunk.plan(self: any, now: number, move: boolean): Vector3?
     if mine:GetAttribute("Sprinting") ~= true or action == "Dribbling" or mine:GetAttribute("CanMove") == false then
         return goal
     end
+    if self.AutoGreen.KeyDown == true or self.AutoGreen.Press ~= nil or self.AutoGreen.Held ~= nil then
+        return goal
+    end
     self.Last = now
     self.Holding = true
     self.FiredAt = now
@@ -1158,6 +1161,9 @@ type Map = { [string]: any }
 local LEARNED = "__PBPeaks"
 local PEAK_FILE = "oklo scripts/practicalbasketball/peaks.json"
 local TIMING_PERFECT = 5
+local TIMING_GOOD = 4
+local SEARCH_STEP = 0.003
+local SEARCH_REACH = 4
 
 local TAP_TIMEOUT = 0.8
 local HOLD_TIMEOUT = 4.5
@@ -1167,6 +1173,7 @@ local LOST_GRACE = 0.3
 local SERVER_STEP = 1 / 60
 local STALL = 0.075
 local FAKE_WINDOW = 0.27
+local MIN_HOLD = FAKE_WINDOW + 0.02
 
 local METERED: { [string]: boolean } = { Shooting = true, Dunking = true, ContactLayup = true, ClutchLayup = true }
 local PRESHOT: { [string]: boolean } = { Gathering = true, CatchingPass = true, PassTransition = true, CatchingLob = true, AwaitingPass = true }
@@ -1267,6 +1274,7 @@ function AutoGreen.new(read: (string) -> any, notify: (string) -> ()): any
         Feedback = nil :: any,
         Stats = { Total = 0, Perfect = 0, Streak = 0, Last = "-" },
         Rates = {} :: { [string]: number },
+        Searches = {} :: Map,
         Migrated = false,
         StatsText = nil :: any,
         ServerDown = false,
@@ -1302,7 +1310,7 @@ local VERSION_KEY = "@v"
 local STORE_VERSION = 3
 local BIAS_LIMIT = 0.08
 local BIAS_KEEP = 0.97
-local CALIBRATION = { [1] = 0.018, [2] = 0.009, [3] = 0.0035, [4] = 0.0015, [6] = -0.0035, [7] = -0.009, [8] = -0.018 }
+local CALIBRATION = { [1] = 0.018, [2] = 0.009, [3] = 0.0035, [6] = -0.0035, [7] = -0.009, [8] = -0.018 }
 
 local function rateKey(kind: string, scale: number?): string
     return kind .. "/" .. tostring(math.floor((scale or 1) * 100 + 0.5))
@@ -1476,6 +1484,15 @@ end
 function AutoGreen.release(self: any)
     local shot: any = self.Shot
     if not shot or shot.Fired then
+        return
+    end
+    local press: number? = self.Press
+    local sent: number? = self.PressSent
+    if press and self.Own ~= true and sent and sent < press and press - sent < 1 then
+        press = sent
+    end
+    if press and self.DunkPress ~= true and os.clock() - press < MIN_HOLD then
+        shot.ReleaseAt = press + MIN_HOLD
         return
     end
     shot.Fired = true
@@ -1925,17 +1942,46 @@ function AutoGreen.bias(self: any, key: string): number
 end
 
 function AutoGreen.calibrate(self: any, kind: string?, timing: number)
+    if not kind or kind == "" or self.Read("AutoCalibrate") == false then
+        return
+    end
+    local search: any = self.Searches[kind]
+    if timing == TIMING_PERFECT then
+        if search then
+            search.Count, search.Turns = 0, 0
+        end
+        return
+    end
     local step = CALIBRATION[timing]
-    if not kind or kind == "" or not step or self.Read("AutoCalibrate") == false then
+    if not step and timing ~= TIMING_GOOD then
         return
     end
     local stored = self:bias(kind)
+    if not search then
+        search = { Side = if stored > 0.002 then -1 else 1, Count = 0, Turns = 0 }
+        self.Searches[kind] = search
+    end
+    local value: number
+    if step then
+        value = stored * BIAS_KEEP + step
+        search.Side = math.sign(step)
+        search.Count, search.Turns = 0, 0
+    else
+        search.Count += 1
+        if search.Count > SEARCH_REACH then
+            search.Side = -search.Side
+            search.Count = -SEARCH_REACH
+            search.Turns += 1
+        end
+        value = if search.Turns >= 2 then stored * 0.8 else stored + search.Side * SEARCH_STEP
+    end
     local store = learned()
-    store["~" .. kind] = math.clamp(stored * BIAS_KEEP + step, -BIAS_LIMIT, BIAS_LIMIT)
+    store["~" .. kind] = math.clamp(value, -BIAS_LIMIT, BIAS_LIMIT)
     Env.writeJson(PEAK_FILE, store)
 end
 
 function AutoGreen.resetCalibration(self: any)
+    table.clear(self.Searches)
     local store = learned()
     local keys: { string } = {}
     for key, value in store do
