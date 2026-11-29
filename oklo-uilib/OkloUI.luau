@@ -12399,7 +12399,7 @@ local function config(window: Window)
             },
             {
                 Title = "Load On Start",
-                Text = "Loads this one by itself",
+                Text = "Autoload selected config when executed",
                 Keywords = "default config auto",
                 Controls = {
                     {
@@ -12420,8 +12420,8 @@ local function config(window: Window)
                 Controls = { { Type = "Dropdown", Name = "Auto Load For", StateKey = "AutoLoadScope", Values = { "All Games", "This Game" }, Callback = remember } },
             },
             {
-                Title = "Share",
-                Text = "Trade setups with a code",
+                Title = "Import and Export",
+                Text = "Import or Export a configuration",
                 Keywords = "config share copy import code",
                 Controls = {
                     {
