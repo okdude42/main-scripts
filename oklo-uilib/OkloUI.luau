@@ -14362,7 +14362,7 @@ Builtin.configCode = {
         if importing then
             kit:hit(boxKey, EDGE, top, boxWidth, CODE_BOX, function()
                 app:beginInput(boxKey, tostring(state.CodeBuffer or ""), {
-                    maxLength = 6000,
+                    maxLength = 200000,
                     commit = function(text: string)
                         state.CodeBuffer = text
                     end,
