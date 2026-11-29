@@ -110,14 +110,29 @@ local function controllers(): { any }
     return list
 end
 
+local function sharedInput(environment: () -> any): any?
+    local globals = rawget(environment(), "_G")
+    local shared = rawget(globals, "Aero")
+    return inputOf(rawget(shared, "Services"))
+end
+
+local function fromShared(): any?
+    local environment = Env.getrenv
+    if not environment then
+        return nil
+    end
+    local ok, input = pcall(sharedInput, environment)
+    return if ok then input else nil
+end
+
 local function fromGc(): any?
     local filter = Env.filtergc
     if filter then
         local ok, found = pcall(filter, "table", { Keys = { "InputService", "GameplayService" } }, true)
-        if ok then
-            return inputOf(found)
+        local input = if ok then inputOf(found) else nil
+        if input then
+            return input
         end
-        return nil
     end
     local walk = Env.getgc
     if not walk then
@@ -145,6 +160,10 @@ function Aero.find(light: boolean?): any?
     local existing = Env.get(NAME)
     if type(existing) == "table" and existing.Version == VERSION and type(existing.Input) == "table" then
         return existing.Input
+    end
+    local shared = fromShared()
+    if shared then
+        return shared
     end
     for _, module in controllers() do
         local input = fromModule(module)
@@ -265,7 +284,6 @@ local RELEASE = 0.65
 local FINISH_RELEASE = 0.86
 local FAKE_HOLD = 0.3
 local FLIP_WINDOW = 0.6
-local LIFT = 0.8
 local BALL_REACH = 5
 local MAX_HEIGHT = 6
 local REACH = 4
@@ -571,12 +589,6 @@ function AutoBlock.step(self: any, now: number)
             if not shot then
                 entry.Start = nil
                 entry.Kind = nil
-                local height = theirs.Position.Y
-                if entry.Floor == nil or height - entry.Floor < LIFT then
-                    entry.Floor = height
-                else
-                    entry.Floor += (height - entry.Floor) * 0.02
-                end
             else
                 if entry.Start == nil or entry.Kind ~= kind then
                     entry.Start = now
@@ -603,9 +615,7 @@ function AutoBlock.step(self: any, now: number)
                     local confirmed = finish or fresh or metered(character, theirs)
                     local live = true
                     if not confirmed and readFakes then
-                        local floor = entry.Floor
-                        local up = floor ~= nil and theirs.Position.Y - floor > LIFT
-                        live = elapsed >= FAKE_HOLD and up
+                        live = elapsed >= FAKE_HOLD
                     end
                     local left = math.max(remaining, 0)
                     local horizon = if finish then math.min(left, COAST) elseif DRIFTS[kind] then math.min(left, SETTLE) else 0
@@ -750,7 +760,7 @@ function AutoDribble.step(self: any, now: number)
     end
     local here: Vector3 = root.Position
     local rimDistance = Court.rimDistance(here)
-    if (rimDistance and rimDistance < RIM_CLEAR) or Court.nearestFoe(here) > (read("DribbleRange") or 7) then
+    if (rimDistance and rimDistance < RIM_CLEAR) or Court.nearestFoe(here) > (read("DribbleRange") or 7) or (read("DribbleNoDrive") == true and Court.driving(here)) then
         self.Since = nil
         return
     end
@@ -863,6 +873,8 @@ local RUN_SPEED = 16.8
 local FACING = 0.35
 local FRONT_CONE = 0.34
 local FRONT_AIM = 0.6
+local TRIES = 2
+local SHOTS: { [string]: boolean } = { Shooting = true, ContactLayup = true, ClutchLayup = true, Layup = true, MovingShot = true }
 
 local RELEASE_SPACE = { Shoot = false, Input = "E", UseSpace = true }
 local PRESS_SPACE = { Shoot = true, Input = "E", UseSpace = true }
@@ -882,13 +894,47 @@ function AutoDunk.new(read: (string) -> any, autoGreen: any, player: any): any
         SeenAt = nil :: number?,
         HoldGoal = nil :: Vector3?,
         Defense = nil :: any,
+        Character = nil :: any,
+        Tried = nil :: any,
+        Misses = 0,
     }, AutoDunk)
 end
 
 function AutoDunk.idle(self: any)
     self.Run = false
-    Court.hold("Dunk", false)
     Drive.clear("Dunk")
+end
+
+function AutoDunk.judge(self: any, now: number)
+    local action = Court.Action
+    if Court.Mine ~= self.Character or action == "Dunking" or self.Read("DunkClean") ~= true then
+        self.Character = Court.Mine
+        self.Tried = nil
+        self.Misses = 0
+        return
+    end
+    local tried = self.Tried
+    if not tried then
+        return
+    end
+    local shooting = SHOTS[action] == true
+    if shooting then
+        tried.Shot = true
+    end
+    if (tried.Shot and not shooting) or now - self.FiredAt >= 2.5 then
+        self.Tried = nil
+        if tried.Shot then
+            self.Misses += 1
+        end
+    end
+end
+
+function AutoDunk.guarded(self: any, position: Vector3): boolean
+    local read = self.Read
+    if read("DunkOpenOnly") ~= true and read("DunkClean") ~= true then
+        return false
+    end
+    return Court.nearestFoe(position) <= (read("OpenRange") or 6) * (1 - self.AutoGreen:ignore())
 end
 
 function AutoDunk.finish(self: any, now: number, on: boolean)
@@ -920,36 +966,32 @@ function AutoDunk.step(self: any, now: number)
     if not on then
         self.Run = false
     end
+    self:judge(now)
     local move = on and read("DunkMove") == true and not Court.Stopped
     local goal: Vector3? = if self.Holding then self.HoldGoal else nil
-    local run = false
     if self.Holding and (Court.Action == "Dunking" or Court.Action == "Shooting") then
         goal = nil
     end
     if on and now - self.Last >= COOLDOWN and not self.Holding then
-        goal, run = self:plan(now, move)
-    elseif self.Holding and goal then
-        run = true
+        goal = self:plan(now, move)
     end
     if move and goal then
         Drive.set("Dunk", goal, RUN_SPEED, false, true)
-        Court.hold("Dunk", run)
     else
-        Court.hold("Dunk", false)
         Drive.clear("Dunk")
     end
 end
 
-function AutoDunk.plan(self: any, now: number, move: boolean): (Vector3?, boolean)
+function AutoDunk.plan(self: any, now: number, move: boolean): Vector3?
     local read = self.Read
     local mine, root = Court.Mine, Court.Root
-    if not mine or not root or not Court.HasBall then
+    if not mine or not root or not Court.HasBall or self.Misses >= TRIES then
         self.Run = false
-        return nil, false
+        return nil
     end
     local action = Court.Action
     if (action ~= "" and action ~= "Dribbling" and action ~= "Pushing" and action ~= nil) or Court.stunned(mine) or Court.Forced or Court.HandsOff then
-        return nil, false
+        return nil
     end
     local auto = move and not Court.steering(mine)
     local rim, distance = Court.facingRim(root, FACING, read("DunkRange") or 30)
@@ -971,10 +1013,10 @@ function AutoDunk.plan(self: any, now: number, move: boolean): (Vector3?, boolea
     end
     if not rim then
         self.Run = false
-        return nil, false
+        return nil
     end
-    if read("DunkOpenOnly") == true and Court.nearestFoe(root.Position) <= (read("OpenRange") or 6) * (1 - self.AutoGreen:ignore()) then
-        return nil, false
+    if self:guarded(root.Position) then
+        return nil
     end
     local here: Vector3 = root.Position
     local rimAt = Vector3.new(rim.Position.X, here.Y, rim.Position.Z)
@@ -999,10 +1041,10 @@ function AutoDunk.plan(self: any, now: number, move: boolean): (Vector3?, boolea
     if not driving then
         self.Run = false
         if distance < WINDOW_MIN or distance > WINDOW_MAX or not inFront then
-            return if auto then rimAt + aim * STAND_AT else nil, false
+            return if auto then rimAt + aim * STAND_AT else nil
         end
         if pace >= 2 then
-            return nil, false
+            return nil
         end
         self.Player.WantSprint = now + 0.4
     else
@@ -1011,7 +1053,7 @@ function AutoDunk.plan(self: any, now: number, move: boolean): (Vector3?, boolea
         end
         if not self.Run and auto then
             if distance < DRIVE_START or not inFront then
-                return rimAt + aim * (DRIVE_START + 4), false
+                return rimAt + aim * (DRIVE_START + 4)
             end
             self.Run = true
         end
@@ -1021,15 +1063,16 @@ function AutoDunk.plan(self: any, now: number, move: boolean): (Vector3?, boolea
             if distance < DRIVE_MIN or (self.Run and not inFront) then
                 self.Run = false
             end
-            return goal, self.Run == true
+            return goal
         end
     end
     if mine:GetAttribute("Sprinting") ~= true or action == "Dribbling" or mine:GetAttribute("CanMove") == false then
-        return goal, self.Run == true
+        return goal
     end
     self.Last = now
     self.Holding = true
     self.FiredAt = now
+    self.Tried = {}
     self.SeenAt = nil
     self.HoldGoal = goal
     self.Run = false
@@ -1044,7 +1087,7 @@ function AutoDunk.plan(self: any, now: number, move: boolean): (Vector3?, boolea
     if jump then
         Court.send(jump)
     end
-    return goal, goal ~= nil
+    return goal
 end
 
 function AutoDunk.claims(self: any, distance: number): boolean
@@ -1052,12 +1095,12 @@ function AutoDunk.claims(self: any, distance: number): boolean
         return true
     end
     local read = self.Read
-    if distance > (read("DunkRange") or 30) then
+    if distance > (read("DunkRange") or 30) or self.Misses >= TRIES then
         return false
     end
     local root = Court.Root
     if read("DunkMove") == true then
-        if read("DunkOpenOnly") == true and root and Court.nearestFoe(root.Position) <= (read("OpenRange") or 6) * (1 - self.AutoGreen:ignore()) then
+        if root and self:guarded(root.Position) then
             return false
         end
         return true
@@ -1119,11 +1162,11 @@ local TIMING_PERFECT = 5
 local TAP_TIMEOUT = 0.8
 local HOLD_TIMEOUT = 4.5
 local DUNK_TIMEOUT = 0.9
-local FAKE_WINDOW = 0.27
 local LAYUP_RANGE = 13
 local LOST_GRACE = 0.3
 local SERVER_STEP = 1 / 60
 local STALL = 0.075
+local FAKE_WINDOW = 0.27
 
 local METERED: { [string]: boolean } = { Shooting = true, Dunking = true, ContactLayup = true, ClutchLayup = true }
 local PRESHOT: { [string]: boolean } = { Gathering = true, CatchingPass = true, PassTransition = true, CatchingLob = true, AwaitingPass = true }
@@ -1229,7 +1272,6 @@ function AutoGreen.new(read: (string) -> any, notify: (string) -> ()): any
         ServerDown = false,
         TeamBallAt = -math.huge,
         TapConvert = nil :: any,
-        TapOn = false,
         FakeOn = false,
         PressSent = nil :: any,
         ShotSeenAt = nil :: any,
@@ -1247,13 +1289,24 @@ function AutoGreen.seesCalls(self: any): boolean
     return self.HookBound == true
 end
 
+function AutoGreen.status(self: any): string
+    if not Court.input("Shoot") then
+        return "Auto Green: Not supported"
+    end
+    return if self.HookBound then "Auto Green: Ready" else "Auto Green: Hold the key"
+end
+
 local PING_FLOOR = 0.027
 local PING_KEY = "%lead"
 local VERSION_KEY = "@v"
 local STORE_VERSION = 3
 local BIAS_LIMIT = 0.08
 local BIAS_KEEP = 0.97
-local CALIBRATION = { [1] = 0.018, [2] = 0.009, [3] = 0.0035, [6] = -0.0035, [7] = -0.009, [8] = -0.018 }
+local CALIBRATION = { [1] = 0.018, [2] = 0.009, [3] = 0.0035, [4] = 0.0015, [6] = -0.0035, [7] = -0.009, [8] = -0.018 }
+
+local function rateKey(kind: string, scale: number?): string
+    return kind .. "/" .. tostring(math.floor((scale or 1) * 100 + 0.5))
+end
 
 local function currentPing(): number
     local ping = Court.PingSteady
@@ -1265,10 +1318,6 @@ end
 
 function AutoGreen.pingLead(self: any): number
     local ping = currentPing()
-    local read = self.Read
-    if read("AutoPing") == false then
-        return ping * (read("PingComp") or 100) / 100
-    end
     return math.max(0, ping - PING_FLOOR)
 end
 
@@ -1518,34 +1567,6 @@ function AutoGreen.holding(self: any): boolean
     return self.Press ~= nil and self.HoldOk == true
 end
 
-function AutoGreen.pressed(self: any)
-    if self.Press == nil and self.Held == nil and self.PressPending ~= true then
-        self.PressSent = os.clock()
-    end
-end
-
-function AutoGreen.fakes(self: any): boolean
-    if self.FakeOn ~= true or self.TapOn == true or self.Own == true or self.DunkPress == true or self.Held ~= nil then
-        return false
-    end
-    local sent: number? = self.PressSent
-    if not sent or (self.Press == nil and self.PressPending ~= true) then
-        return false
-    end
-    local start: number = sent
-    local seen: number? = self.ShotSeenAt
-    if seen and seen > sent then
-        start = math.max(sent, seen - math.min(Court.Ping, 0.6))
-    end
-    return os.clock() - start < FAKE_WINDOW
-end
-
-function AutoGreen.fake(self: any)
-    self.PressPending = false
-    self.ServerDown = false
-    self:passed()
-end
-
 function AutoGreen.shootCall(self: any, data: any): boolean
     if type(data) ~= "table" then
         return false
@@ -1609,6 +1630,34 @@ function AutoGreen.convertsTap(self: any, data: any): boolean
     return self.Read("TapShoot") == true
 end
 
+function AutoGreen.pressed(self: any)
+    if self.Press == nil and self.Held == nil and self.PressPending ~= true then
+        self.PressSent = os.clock()
+    end
+end
+
+function AutoGreen.fakes(self: any): boolean
+    if self.FakeOn ~= true or self.Own == true or self.DunkPress == true or self.Held ~= nil then
+        return false
+    end
+    local sent: number? = self.PressSent
+    if not sent or (self.Press == nil and self.PressPending ~= true) then
+        return false
+    end
+    local start: number = sent
+    local seen: number? = self.ShotSeenAt
+    if seen and seen > sent then
+        start = math.max(sent, seen - math.min(Court.Ping, 0.6))
+    end
+    return os.clock() - start < FAKE_WINDOW
+end
+
+function AutoGreen.fake(self: any)
+    self.PressPending = false
+    self.ServerDown = false
+    self:passed()
+end
+
 function AutoGreen.passed(self: any)
     if self.Held == nil then
         self.Press = nil
@@ -1661,13 +1710,26 @@ function AutoGreen.sample(self: any, character: any)
     if value < shot.Low then
         shot.Low = value
     end
+    local previous: number = shot.Previous or shot.V0
+    shot.Previous = value
+    if not shot.Fired and value > -0.35 and value - previous > 0.3 then
+        self.Shot = nil
+        self:sample(character)
+        return
+    end
+    if value - shot.Low > 0.012 then
+        shot.Rising = (shot.Rising or 0) + 1
+    else
+        shot.Rising = 0
+    end
+    local turned = shot.Rising >= 2
     if not shot.Fired then
         shot.Gap = math.max(shot.Gap or 0, now - (shot.SeenAt or now))
         shot.SeenAt = now
     end
-    if value - shot.Low > 0.012 then
+    if turned then
         shot.Turned = true
-    elseif not shot.Turned and now > shot.T0 then
+    elseif shot.Rising == 0 and not shot.Turned and now > shot.T0 then
         local at = now - shot.T0
         if not shot.Ln then
             shot.Ln, shot.Lt, shot.Lv, shot.Ltt, shot.Ltv = 1, 0, shot.V0, 0, 0
@@ -1697,7 +1759,7 @@ function AutoGreen.sample(self: any, character: any)
         end
         return
     end
-    local kind: string = shot.Kind or meterKind(character, self.Meters) or ""
+    local kind: string = shot.Kind or self:packetKind(shot) or meterKind(character, self.Meters) or ""
     if kind ~= "" and not shot.Kind then
         local store = learned()
         if store["@last"] ~= kind then
@@ -1718,7 +1780,7 @@ function AutoGreen.sample(self: any, character: any)
     end
     local peak = self:peak(kind)
     if not peak then
-        if value - shot.Low > 0.012 then
+        if turned then
             local store = learned()
             store[kind] = shot.Low
             Env.writeJson(PEAK_FILE, store)
@@ -1726,13 +1788,25 @@ function AutoGreen.sample(self: any, character: any)
         end
         return
     end
-    if value - shot.Low > 0.012 then
-        self:release()
-        return
+    if turned then
+        if shot.Low <= peak * 0.6 then
+            self:release()
+            return
+        end
+        shot.Low = value
+        shot.Rising = 0
     end
     shot.Peak = peak
     shot.Latest = value
     shot.Fresh = true
+end
+
+function AutoGreen.packetKind(self: any, shot: any): string?
+    local at: number? = self.PacketAt
+    if at and math.abs(at - shot.T0) < 1 then
+        return self.PacketKind
+    end
+    return nil
 end
 
 function AutoGreen.plan(self: any, now: number)
@@ -1754,17 +1828,19 @@ function AutoGreen.plan(self: any, now: number)
     local speed = (value - shot.V0) / elapsed
     local level = value
     local spread = shot.N * shot.Stt - shot.St * shot.St
-    local saved = learned()["#" .. kind]
     local scale: number = shot.Scale or 1
-    local base: number? = self.Rates[kind] or (if type(saved) == "number" then saved else nil)
+    local key = rateKey(kind, scale)
+    local saved = learned()["#" .. key]
+    local base: number? = self.Rates[key] or (if type(saved) == "number" then saved else nil)
     local known: number? = if base then base * scale else nil
     if shot.N >= 6 and spread > 1e-9 then
         speed = (shot.N * shot.Stv - shot.St * shot.Sv) / spread
         level = (shot.Sv - speed * shot.St) / shot.N + speed * elapsed
         if shot.N >= 8 then
             local measured = speed / scale
-            self.Rates[kind] = if base then base + (measured - base) * 0.5 else measured
-            shot.NewRate = self.Rates[kind]
+            self.Rates[key] = if base then base + (measured - base) * 0.5 else measured
+            shot.NewRate = self.Rates[key]
+            shot.RateKey = key
         end
     elseif known then
         speed = known
@@ -1806,12 +1882,14 @@ function AutoGreen.learnRate(self: any, shot: any)
     end
     local kind: string = shot.Kind
     local measured = speed / (shot.Scale or 1)
-    local saved = learned()["#" .. kind]
-    local base: number? = self.Rates[kind] or (if type(saved) == "number" then saved else nil)
-    self.Rates[kind] = if base then base + (measured - base) * 0.2 else measured
-    shot.NewRate = self.Rates[kind]
+    local key = rateKey(kind, shot.Scale)
+    local saved = learned()["#" .. key]
+    local base: number? = self.Rates[key] or (if type(saved) == "number" then saved else nil)
+    self.Rates[key] = if base then base + (measured - base) * 0.2 else measured
+    shot.NewRate = self.Rates[key]
+    shot.RateKey = key
     local store = learned()
-    store["#" .. kind] = shot.NewRate
+    store["#" .. key] = shot.NewRate
     Env.writeJson(PEAK_FILE, store)
 end
 
@@ -1876,6 +1954,11 @@ function AutoGreen.rated(self: any, timing: number)
     if mine and plan and plan.Clean and plan.Kind then
         self:calibrate(plan.Kind, timing)
     end
+    if shot and shot.RateKey and shot.NewRate and timing >= 3 and timing <= 6 then
+        local store = learned()
+        store["#" .. shot.RateKey] = shot.NewRate
+        Env.writeJson(PEAK_FILE, store)
+    end
     if shot and shot.Kind and timing == TIMING_PERFECT and not self:peak(shot.Kind) then
         local store = learned()
         store[shot.Kind] = shot.Low
@@ -1926,11 +2009,11 @@ function AutoGreen.attach(self: any, character: any)
         self:sample(character)
     end))
     table.insert(links, character:GetAttributeChangedSignal("Action"):Connect(function()
-        if self.Character == character and character:GetAttribute("Action") == "Shooting" then
-            self.ShotSeenAt = os.clock()
-        end
         if self.Character == character and self.Shot and not liveShot(character, character:GetAttribute("Action"), meters) then
             self.Shot = nil
+        end
+        if self.Character == character and character:GetAttribute("Action") == "Shooting" then
+            self.ShotSeenAt = os.clock()
         end
     end))
     table.insert(links, character:GetAttributeChangedSignal("ReleasedShot"):Connect(function()
@@ -1953,9 +2036,8 @@ function AutoGreen.step(self: any, now: number, dt: number)
         self:attach(character)
     end
     self.Armed = on and character ~= nil
-    self.TapOn = self.Read("TapShoot") == true
-    self.FakeOn = self.Read("PumpFake") == true
     self.HasBall = on and Court.HasBall
+    self.FakeOn = self.Read("PumpFake") == true
     self.HoldMode = true
     if self.Hooked then
         Hook.drain()
@@ -2024,15 +2106,17 @@ function AutoGreen.step(self: any, now: number, dt: number)
             self.Hooked = false
         end
     end
-    if on and self.HookFailed and not self.Binding and now >= (self.WrapRetry or 0) and (self.Retries or 0) < 8 then
-        self.Retries = (self.Retries or 0) + 1
-        self.WrapRetry = now + 5 * self.Retries
+    if on and self.HookFailed and not self.Binding and now >= (self.WrapRetry or 0) then
+        local attempt = (self.Retries or 0) + 1
+        self.Retries = attempt
+        self.WrapRetry = now + (if attempt < 8 then 2 else 8)
+        local deep = attempt == 3 or attempt == 8 or attempt == 20
         task.spawn(function()
             if self.Stopped or self.HookBound or self.Binding then
                 return
             end
             self.Binding = true
-            local ok, mode = Hook.bind(self, false, true)
+            local ok, mode = Hook.bind(self, false, not deep)
             self.Binding = false
             if self.Stopped then
                 pcall(Hook.remove)
@@ -2043,7 +2127,7 @@ function AutoGreen.step(self: any, now: number, dt: number)
             end
         end)
     end
-    if on and self.HookFailed and self.HookFailed ~= "slow" and (self.Retries or 0) >= 8 and not self.Binding and not self.Warned.Wrap then
+    if on and self.HookFailed and self.HookFailed ~= "slow" and (self.Retries or 0) >= 6 and not self.Binding and not self.Warned.Wrap then
         self.Warned.Wrap = true
         self.Notify("Auto Green could not hook the game input on this executor. Hold the shoot key until the green")
     end
@@ -2184,8 +2268,14 @@ function AutoGreen.bind(self: any)
         if self.Registered then
             pcall(self.Registered.Disconnect, self.Registered)
         end
-        self.Registered = packet.OnClientEvent:Connect(function(character: any, _: any, size: any)
-            if character ~= nil and character == self.Character and type(size) == "number" then
+        self.Registered = packet.OnClientEvent:Connect(function(character: any, meter: any, size: any)
+            if character == nil or character ~= self.Character then
+                return
+            end
+            local named = type(meter) == "string" and meter ~= "" and meter ~= "None"
+            self.PacketKind = if named then meter else nil
+            self.PacketAt = os.clock()
+            if type(size) == "number" then
                 self.Variant = size
                 self.VariantAt = os.clock()
             end
@@ -2568,7 +2658,8 @@ function AutoShoot.latch(self: any, now: number, mine: any?, real: boolean)
     local green = self.AutoGreen
     local metered = green.METERED
     local action = Court.Action
-    if mine and ((metered and metered[action]) or SHOTS[action] or (not self.Stale and mine:GetAttribute("ReleasedShot") == false)) then
+    local busy = (action ~= nil and action ~= "") or green.Shot ~= nil
+    if mine and ((metered and metered[action]) or SHOTS[action] or (busy and not self.Stale and mine:GetAttribute("ReleasedShot") == false)) then
         self.Started = true
         self.Misses = 0
         self.GoneAt = nil
@@ -3131,6 +3222,10 @@ function Combo.step(self: any, now: number)
         stop()
         return
     end
+    if not once and read("DribbleNoDrive") == true and Court.driving(here) then
+        stop()
+        return
+    end
     local action = Court.Action
     if action ~= "" and action ~= nil then
         self.Seen = true
@@ -3275,7 +3370,7 @@ Config.PARENT = {
     OpenShotGlow = "OpenShot", OpenShotNumber = "OpenShot", OpenShotBall = "OpenShot",
     ContestWho = "OpenShot", ContestFoeMark = "OpenShot",
     OpenOnly = "AutoShoot",
-    DunkMove = "AutoDunk", DunkOpenOnly = "AutoDunk",
+    DunkMove = "AutoDunk", DunkOpenOnly = "AutoDunk", DunkClean = "AutoDunk",
     GuardMove = "AutoGuard", GuardFacing = "AutoGuard",
     StealFacing = "AutoSteal", AvoidFouls = "AutoSteal",
     ReadFakes = "AutoBlock", BlockStep = "AutoBlock",
@@ -3283,8 +3378,8 @@ Config.PARENT = {
     BlockDribbleKeys = "MoveKeys",
     PadSize = "MovePad", PadOpacity = "MovePad", PadMoveAll = "MovePad",
     ComboOnce = "DribbleCombo", ComboGuarded = "DribbleCombo",
-    TapShoot = "AutoGreen", PumpFake = "AutoGreen", AutoCalibrate = "AutoGreen", RimFront = "AutoGreen", NotifyRelease = "AutoGreen", SafeMode = "AutoGreen",
-    AutoPing = "AutoGreen", PlantedShot = "AutoShoot",
+    TapShoot = "AutoGreen", PumpFake = "AutoGreen", AutoCalibrate = "AutoGreen", RimFront = "AutoGreen", NotifyRelease = "AutoGreen",
+    PlantedShot = "AutoShoot",
     StealAlways = "AutoSteal",
     AntiAnkle = "AutoGuard",
     EspTeam = "Esp", EspStamina = "Esp", EspBallOnly = "Esp",
@@ -3295,10 +3390,8 @@ Config.PARENT = {
 Config.DEFAULTS = {
     AutoGreen = false,
     GreenOffset = 0,
-    PingComp = 100,
     AutoCalibrate = true,
-    SafeMode = false,
-    TapShoot = false,
+    TapShoot = true,
     PumpFake = false,
     LayupGreen = true,
     RimFront = true,
@@ -3315,6 +3408,7 @@ Config.DEFAULTS = {
     DunkType = "Both",
     DunkMove = false,
     DunkOpenOnly = false,
+    DunkClean = true,
     ShootRange = 24,
     ShootDelay = 300,
     AutoSteal = false,
@@ -3356,6 +3450,7 @@ Config.DEFAULTS = {
     AutoDribble = false,
     DribbleRange = 7,
     StayInbounds = false,
+    DribbleNoDrive = false,
     DribbleCombo = false,
     ComboMoves = "Cross Tween",
     ComboGuarded = true,
@@ -3414,7 +3509,6 @@ Config.DEFAULTS = {
     ColorTeam = Color3.fromRGB(105, 235, 135),
     ColorHolder = Color3.fromRGB(255, 215, 80),
     ColorBackground = Color3.fromRGB(16, 16, 22),
-    AutoPing = true,
     IgnoreContest = 0,
     PlantedShot = false,
     StealAlways = false,
@@ -3957,7 +4051,7 @@ function Court.humanoid(character: any): any?
     return humanoid
 end
 
-function Court.holds(character: any): boolean
+function Court.holds(character: any, action: any?): boolean
     local entry = record(character)
     local inner = entry.Inner
     if not inner or not inner:IsDescendantOf(character) then
@@ -3980,7 +4074,10 @@ function Court.holds(character: any): boolean
     if carried ~= nil and carried ~= false and carried ~= "" then
         return true
     end
-    return character:GetAttribute("TripleThreat") == true or character:GetAttribute("Action") == "Dribbling"
+    if action == nil then
+        action = character:GetAttribute("Action")
+    end
+    return action == "Dribbling"
 end
 
 local function ballOf(value: any): any?
@@ -4109,31 +4206,66 @@ function Court.identity(character: any): { [string]: any }
     }
 end
 
-function Court.valid(character: any, mine: any?): boolean
-    if character == mine or character.Name == "InvisCharacter" or not character:IsA("Model") then
-        return false
-    end
-    if character:GetAttribute("TeamIndex") ~= nil then
-        return true
-    end
-    return gymBot(character) and character:FindFirstChildOfClass("Humanoid") ~= nil
+local me: { [string]: any } = { InGame = false }
+
+local function readMe(mine: any)
+    me.Court = mine:GetAttribute("CourtNumber")
+    me.InGame = mine:GetAttribute("InGame") == true
+    me.OnCourt = mine:GetAttribute("OnCourt")
+    me.Side = mine:GetAttribute("TeamIndex")
+    me.Team = mine:GetAttribute("Team")
 end
 
-function Court.enemy(mine: any, character: any): boolean
-    if character:GetAttribute("TeamIndex") ~= mine:GetAttribute("TeamIndex") then
+local function opponent(mine: any, character: any): boolean?
+    if character == mine then
+        return nil
+    end
+    local name = character.Name
+    if name == "InvisCharacter" or not character:IsA("Model") then
+        return nil
+    end
+    local side = character:GetAttribute("TeamIndex")
+    local gym: boolean? = nil
+    if side == nil then
+        gym = gymBot(character)
+        if not gym or character:FindFirstChildOfClass("Humanoid") == nil then
+            return nil
+        end
+    end
+    local court = me.Court
+    local theirCourt = character:GetAttribute("CourtNumber")
+    if type(court) == "number" and court > 0 and type(theirCourt) == "number" and theirCourt > 0 and theirCourt ~= court then
+        return nil
+    end
+    if gym == nil then
+        gym = gymBot(character)
+    end
+    local ai = string.sub(name, 1, 2) == "AI"
+    local bot = ai or gym
+    if (type(court) ~= "number" or court == 0) and type(theirCourt) == "number" and theirCourt > 0 and not bot and not (me.InGame and character:GetAttribute("InGame") == true) then
+        return nil
+    end
+    if not bot and side == 0 then
+        if me.OnCourt == true and character:GetAttribute("OnCourt") == false then
+            return nil
+        end
+        if me.InGame and character:GetAttribute("InGame") == false then
+            return nil
+        end
+    end
+    local mySide = me.Side
+    if side ~= mySide then
         return true
     end
     local theirs = character:GetAttribute("Team")
-    if gymBot(character) and character ~= mine then
-        local own = mine:GetAttribute("Team")
+    local own = me.Team
+    if gym then
         return theirs == nil or theirs == 0 or theirs ~= own
     end
-    local own = mine:GetAttribute("Team")
-    local side = mine:GetAttribute("TeamIndex")
-    if type(side) == "number" and side > 0 and (own == nil or own == 0) then
+    if type(mySide) == "number" and mySide > 0 and (own == nil or own == 0) then
         return false
     end
-    return string.sub(character.Name, 1, 2) == "AI" and theirs ~= nil and theirs ~= own
+    return ai and theirs ~= nil and theirs ~= own
 end
 
 local roster: { any } = {}
@@ -4309,7 +4441,7 @@ local function updatePing(now: number)
     if data then
         samplePing(data)
     elseif net then
-        samplePing(net * 2)
+        samplePing(net + JOIN_OVER)
     end
 end
 
@@ -4449,6 +4581,7 @@ local KEYS: { [string]: { any } } = {
     D = { Enum.KeyCode.D, 0x44 },
 }
 local pressed: { [string]: boolean } = {}
+local releasedAt: { [string]: number } = {}
 local faking = 0
 local keySentAt = -math.huge
 local OWN_KEYS: { [any]: boolean } = { [Enum.KeyCode.W] = true, [Enum.KeyCode.A] = true, [Enum.KeyCode.S] = true, [Enum.KeyCode.D] = true }
@@ -4630,6 +4763,7 @@ local function applyKeys()
                 end
             else
                 pressed[name] = nil
+                releasedAt[name] = os.clock()
                 send(name, false)
             end
         end
@@ -4660,8 +4794,8 @@ function Court.hold(owner: string, down: boolean)
     applyKeys()
 end
 
-function Court.canPress(): boolean
-    return not keyDead and channel() ~= 0 and Court.Focused and (userInput.KeyboardEnabled ~= false or padChannel())
+function Court.canDrive(): boolean
+    return not keyDead and channel() ~= 0 and (userInput.KeyboardEnabled ~= false or padChannel())
 end
 
 function Court.keysIgnored()
@@ -4711,7 +4845,8 @@ function Court.userKeys(): boolean
         return false
     end
     for _, key in MOVE_KEYS do
-        local own = (pressed.W and (key == Enum.KeyCode.W)) or (pressed.A and key == Enum.KeyCode.A) or (pressed.S and key == Enum.KeyCode.S) or (pressed.D and key == Enum.KeyCode.D)
+        local name = key.Name
+        local own = pressed[name] == true or os.clock() - (releasedAt[name] or -math.huge) < 0.1
         if not own and userInput:IsKeyDown(key) then
             return true
         end
@@ -4868,6 +5003,9 @@ function Court.sprintHeld(): boolean
     end
     return userInput:GetFocusedTextBox() == nil and userInput:IsKeyDown(Enum.KeyCode.LeftShift)
 end
+
+local DRIVE_RANGE = 45
+local DRIVE_CONE = 0.7
 
 local rimCache: { any } = {}
 local fronts: { [any]: any } = {}
@@ -5109,6 +5247,25 @@ function Court.rimDistance(position: Vector3): (number?, any?)
         end
     end
     return best, bestRim
+end
+
+function Court.driving(position: Vector3): boolean
+    local heading = Court.heading()
+    if not heading then
+        return false
+    end
+    local aim = flat(heading)
+    if aim.Magnitude < 0.01 then
+        return false
+    end
+    for _, rim in Court.rims() do
+        local toRim = flat(rim.Position - position)
+        local away = toRim.Magnitude
+        if away > 0.01 and away <= DRIVE_RANGE and aim.Unit:Dot(toRim) / away >= DRIVE_CONE then
+            return true
+        end
+    end
+    return false
 end
 
 function Court.facingRim(root: any, facing: number, range: number): (any?, number)
@@ -5429,29 +5586,6 @@ local function trim(list: { any }, from: number, to: number)
     end
 end
 
-local function sameCourt(mine: any, character: any): boolean
-    local court = mine:GetAttribute("CourtNumber")
-    local theirs = character:GetAttribute("CourtNumber")
-    if type(court) == "number" and court > 0 and type(theirs) == "number" and theirs > 0 and theirs ~= court then
-        return false
-    end
-    local bot = Court.bot(character)
-    local together = mine:GetAttribute("InGame") == true and character:GetAttribute("InGame") == true
-    if (type(court) ~= "number" or court == 0) and type(theirs) == "number" and theirs > 0 and not bot and not together then
-        return false
-    end
-    if bot or character:GetAttribute("TeamIndex") ~= 0 then
-        return true
-    end
-    if mine:GetAttribute("OnCourt") == true and character:GetAttribute("OnCourt") == false then
-        return false
-    end
-    if mine:GetAttribute("InGame") == true and character:GetAttribute("InGame") == false then
-        return false
-    end
-    return true
-end
-
 function Court.refresh(now: number)
     Court.Now = now
     padTick(now)
@@ -5498,8 +5632,13 @@ function Court.refresh(now: number)
         end
     end
     if folder and mine then
+        readMe(mine)
         for _, character in roster do
-            if character.Parent == folder and Court.valid(character, mine) and sameCourt(mine, character) then
+            local enemy: boolean? = nil
+            if character.Parent == folder then
+                enemy = opponent(mine, character)
+            end
+            if enemy ~= nil then
                 local other = Court.root(character)
                 if other then
                     count += 1
@@ -5520,8 +5659,7 @@ function Court.refresh(now: number)
                     if not shooter and type(theirAction) == "string" and LIVE_ACTIONS[theirAction] then
                         live = true
                     end
-                    local enemy = Court.enemy(mine, character)
-                    local has = Court.holds(character)
+                    local has = Court.holds(character, theirAction)
                     chars[count] = character
                     roots[count] = other
                     Court.Motion[count] = track(character, other, now)
@@ -5705,8 +5843,6 @@ local FAST_ON = 14
 local FAST_OFF = 11
 local PACE_MIN = 0.6
 local PACE_MAX = 1.4
-local KEY_ON = 1.6
-local KEY_OFF = 0.8
 local GAP_WIDTH = 0.2
 local WANDER_RATE = 1.3
 local CHOP = 5
@@ -5716,18 +5852,6 @@ local SQUARED = 0.75
 local SHADE = 0.9
 local RECOVER = 5
 local RECOVERED = 3.5
-local SECTOR = math.pi / 4
-local KEYSETS: { [number]: { [string]: boolean } } = {
-    [0] = { W = true },
-    [1] = { W = true, D = true },
-    [2] = { D = true },
-    [3] = { S = true, D = true },
-    [4] = { S = true },
-    [5] = { S = true, A = true },
-    [6] = { A = true },
-    [7] = { W = true, A = true },
-}
-local HOLD_ANGLE = math.rad(34)
 local USER_GRACE = 0
 local FACING = 0.35
 local FOLLOW_SLACK = 1.1
@@ -5767,8 +5891,6 @@ local LEGIT: { [string]: any } = {
     Catch = 1.5,
     CatchMost = 6,
     Near = 3,
-    KeyChange = 0.15,
-    KeyBack = 0.24,
     WantRate = 22,
     Ease = 0.35,
     Anticipate = 0.3,
@@ -5951,8 +6073,6 @@ function Defense.rest(self: any)
 end
 
 function Defense.settle(self: any)
-    self.Sector = nil
-    Court.holdKeys("Guard", nil)
     Drive.clear("Guard")
 end
 
@@ -6172,7 +6292,6 @@ function Defense.easeOut(self: any, root: any, now: number)
     self.Following = false
     self.Standing = false
     Drive.set("Guard", root.Position, self.Top or 14, false, false, Vector3.zero, p.Drive)
-    self:steerKeys(now, Drive.velocity("Guard"), Vector3.zero)
 end
 
 function Defense.follow(self: any, mine: any, root: any, target: any?, now: number, dt: number, delay: number, predict: number)
@@ -6533,48 +6652,6 @@ function Defense.follow(self: any, mine: any, root: any, target: any?, now: numb
     end
     self.WantLast = want
     Drive.set("Guard", spot :: Vector3, top, false, false, want, if chasing then p.Chase else p.Drive)
-    self:steerKeys(now, if turning then want else Drive.velocity("Guard"), want)
-end
-
-function Defense.steerKeys(self: any, now: number, moving: Vector3?, want: Vector3)
-    local p: { [string]: any } = self.P or LEGIT
-    local camera = workspace.CurrentCamera
-    if not Court.canPress() or not camera or not moving then
-        self.Sector = nil
-        Court.holdKeys("Guard", nil)
-        return
-    end
-    local speed = moving.Magnitude
-    local current: number? = self.Sector
-    if current == nil and speed < KEY_ON then
-        return
-    end
-    if current ~= nil and speed < KEY_OFF and want.Magnitude < KEY_OFF then
-        self.Sector = nil
-        Court.holdKeys("Guard", nil)
-        return
-    end
-    local forward = flat(camera.CFrame.LookVector)
-    if forward.Magnitude < 0.01 or speed < 0.05 then
-        return
-    end
-    forward = forward.Unit
-    local right = Vector3.new(-forward.Z, 0, forward.X)
-    local angle = math.atan2(moving:Dot(right), moving:Dot(forward))
-    local sector = math.round(angle / SECTOR) % 8
-    if current ~= nil and sector ~= current then
-        local off = math.abs((angle - current * SECTOR + math.pi) % (2 * math.pi) - math.pi)
-        local back = math.abs((sector - current + 4) % 8 - 4) >= 3
-        if off < HOLD_ANGLE or now - (self.SectorAt or -math.huge) < (if back then p.KeyBack else p.KeyChange) * (self.KeyJitter or 1) then
-            sector = current
-        end
-    end
-    if sector ~= current then
-        self.SectorAt = now
-        self.KeyJitter = if p.Wander > 0 then random:NextNumber(0.8, 1.4) else 1
-    end
-    self.Sector = sector
-    Court.holdKeys("Guard", KEYSETS[sector])
 end
 
 function Defense.stealOk(self: any, root: any, handlerRoot: any, handler: any): string?
@@ -6869,6 +6946,9 @@ function Defense.steal(self: any, now: number, mine: any, root: any, here: Vecto
         return nil
     end
     local handlerAction = handler:GetAttribute("Action")
+    if read("AntiAnkle") == true and read("GuardMove") == true and (handlerAction == "Dribbling" or handlerAction == "BlowingBy" or (self.BraceUntil ~= nil and now < self.BraceUntil)) then
+        return "Anti Ankle Break: he is making a move"
+    end
     local inHands = Court.ballNear(handlerRoot.Position, BALL_REACH) ~= false
     if not Court.holds(handler) or not inHands then
         self.StillSince = now
@@ -6976,9 +7056,26 @@ local LIMIT = 27
 local TURN = 140
 local USER_SPEED = 2.5
 local FRESH = 0.12
+local SECTOR = math.pi / 4
+local HOLD_ANGLE = math.rad(34)
+local KEY_CHANGE = 0.15
+local KEY_BACK = 0.24
+local KEY_ON = 5
+local KEY_OFF = 2.5
+local KEY_GAP = 0.14
+local KEYSETS: { [number]: { [string]: boolean } } = {
+    [0] = { W = true },
+    [1] = { W = true, D = true },
+    [2] = { D = true },
+    [3] = { S = true, D = true },
+    [4] = { S = true },
+    [5] = { S = true, A = true },
+    [6] = { A = true },
+    [7] = { W = true, A = true },
+}
 
 local PROFILES: { [string]: Map } = {
-    Block = { Priority = 4, Accel = 60, Base = 8, Gain = 4, Stop = 0.25, Resume = 0.4 },
+    Block = { Priority = 4, Accel = 60, Base = 8, Gain = 4, Stop = 0.25, Resume = 0.4, Near = 1, Far = 1.8 },
     Dunk = { Priority = 3, Accel = 38, Base = 6, Gain = 1.6, Stop = 2, Resume = 4 },
     Guard = { Priority = 2, Accel = 75, Brake = 200, Base = 1.5, Gain = 5, Stop = 0.8, Resume = 1.6, Direct = true, Turn = math.rad(280) },
     Magnet = { Priority = 1, Accel = 60, Base = 5, Gain = 3, Stop = 1, Resume = 1.5 },
@@ -7000,6 +7097,10 @@ local feed: Vector3? = nil
 local seenNative = 0
 local seenAt = -math.huge
 local tuning: Map? = nil
+local sector: number? = nil
+local sectorAt = -math.huge
+local toggledAt = -math.huge
+local keyed: Vector3? = nil
 
 function Drive.set(name: string, target: Vector3, speed: number, key: boolean, force: boolean, match: Vector3?, tune: Map?)
     local now = os.clock()
@@ -7033,7 +7134,7 @@ end
 
 function Drive.velocity(name: string): Vector3?
     if owner == name and moving then
-        return last
+        return keyed or last
     end
     return nil
 end
@@ -7043,11 +7144,16 @@ function Drive.since(now: number): number
 end
 
 function Drive.active(): boolean
-    return owner ~= nil and moving
+    return owner ~= nil and moving and keyed == nil
 end
 
 local function halt(mover: any, hands: boolean?)
-    local keyed = Court.Held or os.clock() - Court.KeysOff < FRESH
+    local pressing = Court.Held or os.clock() - Court.KeysOff < FRESH
+    if sector then
+        toggledAt = os.clock()
+    end
+    sector = nil
+    keyed = nil
     moving = false
     pace = nil
     Court.hold("Drive", false)
@@ -7059,12 +7165,81 @@ local function halt(mover: any, hands: boolean?)
         local steering = Court.Mine ~= nil and Court.steering(Court.Mine)
         if mover and not steering and (mover.Velocity - written).Magnitude < 0.05 then
             mover.Velocity = Vector3.zero
-        elseif mover and keyed and not (Court.Mine and Court.steering(Court.Mine)) then
+        elseif mover and pressing and not (Court.Mine and Court.steering(Court.Mine)) then
             if mover.Velocity.Magnitude > written.Magnitude + 1 then
                 mover.Velocity = written
             end
         end
     end
+end
+
+local function release()
+    if sector then
+        toggledAt = os.clock()
+    end
+    sector = nil
+    keyed = nil
+    moving = false
+    Court.holdKeys("Drive", nil)
+end
+
+local function steer(now: number, profile: Map, part: any)
+    local velocity = Court.flat(part.AssemblyLinearVelocity)
+    local want: Vector3
+    if profile.Direct then
+        want = Court.flat(feed or Vector3.zero)
+        local size = want.Magnitude
+        if sector then
+            if size < KEY_OFF and now - sectorAt >= KEY_GAP then
+                release()
+                return
+            end
+        elseif size < KEY_ON or now - toggledAt < KEY_GAP then
+            release()
+            return
+        end
+    else
+        want = Court.flat(goal - part.Position)
+        local away = want.Magnitude
+        if moving then
+            if away <= (profile.Near or profile.Stop) + velocity.Magnitude * 0.07 then
+                release()
+                return
+            end
+        elseif away <= (profile.Far or profile.Resume) then
+            release()
+            return
+        end
+    end
+    local camera = workspace.CurrentCamera
+    local forward = if camera then Court.flat(camera.CFrame.LookVector) else Vector3.zero
+    if forward.Magnitude < 0.01 then
+        release()
+        return
+    end
+    forward = forward.Unit
+    local current = sector
+    local pick = current or 0
+    if want.Magnitude > 0.05 then
+        local right = Vector3.new(-forward.Z, 0, forward.X)
+        local angle = math.atan2(want:Dot(right), want:Dot(forward))
+        pick = math.round(angle / SECTOR) % 8
+        if current and pick ~= current then
+            local off = math.abs((angle - current * SECTOR + math.pi) % (2 * math.pi) - math.pi)
+            local back = math.abs((pick - current + 4) % 8 - 4) >= 3
+            if off < HOLD_ANGLE or now - sectorAt < (if back then KEY_BACK else KEY_CHANGE) then
+                pick = current
+            end
+        end
+    end
+    if pick ~= current then
+        sectorAt = now
+    end
+    sector = pick
+    moving = true
+    keyed = velocity
+    last = nil
+    Court.holdKeys("Drive", KEYSETS[pick])
 end
 
 function Drive.begin(now: number)
@@ -7096,7 +7271,8 @@ function Drive.finish(now: number, dt: number)
     local part, mover = Court.proxy()
     local name = owner
     local live = name ~= nil and now - setAt < FRESH and part ~= nil and mover ~= nil
-    if live and not forced then
+    local byKeys = Court.canDrive()
+    if live and (byKeys or not forced) then
         local mine = Court.Mine
         live = mine ~= nil and not Court.steering(mine)
     end
@@ -7115,6 +7291,11 @@ function Drive.finish(now: number, dt: number)
         return
     end
     local profile = PROFILES[name]
+    if byKeys then
+        steer(now, profile, part)
+        return
+    end
+    keyed = nil
     if profile.Direct then
         local want = feed or Vector3.zero
         local wx, wz = want.X, want.Z
@@ -7344,6 +7525,7 @@ Env.keyrelease = pick(keyrelease)
 Env.filtergc = pick(filtergc)
 Env.gethui = pick(gethui)
 Env.getgc = pick(getgc)
+Env.getrenv = pick(getrenv)
 Env.setidentity = pick(setthreadidentity) or pick(set_thread_identity) or pick(setidentity)
 Env.getidentity = pick(getthreadidentity) or pick(get_thread_identity) or pick(getidentity)
 
@@ -8028,8 +8210,8 @@ local PINNED_TIME = 0.15
 local MIN_TIME = 0.35
 local RUN_MEMORY = 0.3
 
-function Glide.new(read: (string) -> any): any
-    return setmetatable({ Read = read, Action = nil :: any, Direction = nil :: Vector3?, Speed = 0, Wrote = nil :: Vector3?, Done = false }, Glide)
+function Glide.new(read: (string) -> any, autoGreen: any?): any
+    return setmetatable({ Read = read, Green = autoGreen, Action = nil :: any, Direction = nil :: Vector3?, Speed = 0, Wrote = nil :: Vector3?, Done = false }, Glide)
 end
 
 local function serverVelocity(mine: any): Vector3
@@ -8087,7 +8269,7 @@ function Glide.physics(self: any)
         end
         self.Action = action
         self.Since = now
-        self.Done = false
+        self.Done = action == "Shooting" and self.Green ~= nil and self.Green.PlantUntil ~= nil
         local velocity = part.AssemblyLinearVelocity
         local planar = Vector3.new(velocity.X, 0, velocity.Z)
         self.Speed = planar.Magnitude
@@ -10082,12 +10264,12 @@ local PRESET_FLAGS = {
     "AutoGreen", "TapShoot", "PumpFake", "PerfectChance", "AutoCalibrate", "LayupGreen", "RimFront",
     "OpenShot", "OpenShotNumber", "OpenShotGlow", "GlowStrength", "OpenShotBall", "ContestRange", "ContestStyle", "ContestWho", "ContestFoeMark",
     "AutoShoot", "ShootRange", "ShootDelay", "OpenOnly", "OpenRange", "IgnoreContest", "MaxContest", "MinShot", "MaxShot", "PlantedShot",
-    "AutoDunk", "DunkType", "DunkMove", "DunkRange", "DunkOpenOnly",
+    "AutoDunk", "DunkType", "DunkMove", "DunkRange", "DunkOpenOnly", "DunkClean",
     "AutoGuard", "GuardMove", "AntiAnkle", "GuardTarget", "GuardRange", "GuardFacing", "GuardPredict", "GuardDelay",
     "AutoSteal", "StealRange", "StealAlways", "StealFacing", "AvoidFouls",
     "AutoBlock", "BlockStep", "ReadFakes", "BlockDelay",
     "AutoRebound", "ReboundRange", "BallMagnet", "MagnetRange",
-    "ComboMoves", "DribbleCombo", "ComboOnce", "ComboGuarded", "AutoPass", "PassPressure", "AutoDribble", "DribbleRange",
+    "ComboMoves", "DribbleCombo", "ComboOnce", "ComboGuarded", "AutoPass", "PassPressure", "AutoDribble", "DribbleRange", "DribbleNoDrive",
     "AutoAnkle", "MoveKeys", "BlockDribbleKeys", "MovePad",
     "DribbleGlide", "DribbleGlideSpeed", "DribbleGlideStrength", "DribbleGlideTime", "DribbleEnhancer", "DribbleEnhancerAmount",
     "GatherGlide", "GatherGlideSpeed", "GatherGlideStrength", "GatherGlideTime",
@@ -10289,6 +10471,19 @@ function Interface.build(ui: any, actions: { [string]: any }?)
     local shootTab = ui:tab("Shoot")
     local shoot = shootTab:section("SHOOT")
     shoot:presets({ Name = "Preset", Presets = presets })
+    shoot:status({
+        Label = function(): string
+            local read = if actions then actions.status else nil
+            if type(read) ~= "function" then
+                return ""
+            end
+            local ok, line = pcall(read)
+            return if ok and type(line) == "string" then line else ""
+        end,
+        Show = function(): boolean
+            return ui:get("AutoGreen") == true
+        end,
+    })
     shoot:cards({
         Columns = 2,
         Pack = true,
@@ -10334,27 +10529,16 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                                 "game's fake point and Auto Green lets go",
                                 "once, on the green.",
                                 "",
-                                "Does nothing while Tap To Shoot is on.",
+                                "With Tap To Shoot on, a quick tap still",
+                                "shoots. Hold a bit, then let go to fake.",
                             },
                             Width = 360,
                         },
                     },
                 },
                 Advanced = {
-                    toggle("Auto Ping Compensation", "AutoPing"),
-                    {
-                        Name = "Manual Ping Compensation",
-                        Flag = "PingComp",
-                        Min = 0,
-                        Max = 100,
-                        Step = 5,
-                        Default = defaults.PingComp,
-                        Format = percent,
-                        Disabled = function(): boolean
-                            return ui:get("AutoPing") ~= false
-                        end,
-                    },
                     slider("Perfect Chance", "PerfectChance", 0, 100, 5, percent),
+                    toggle("Time Layups and Dunks", "LayupGreen"),
                     toggle("Self Calibrate", "AutoCalibrate"),
                     {
                         Type = "Button",
@@ -10364,28 +10548,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                             act("resetCalibration")
                         end,
                     },
-                    toggle("Time Layups and Dunks", "LayupGreen"),
                     toggle("Stay In Front Of Rim", "RimFront"),
-                    {
-                        Name = "Compatibility Fix",
-                        Keywords = "safe mode compatibility executor hook",
-                        Flag = "SafeMode",
-                        Default = defaults.SafeMode,
-                        Info = {
-                            Title = "Compatibility Fix",
-                            Lines = {
-                                "Auto Green normally hooks into the game to let go",
-                                "at the perfect time. Some executors cant do that.",
-                                "",
-                                "This turns the hook off. It only presses and",
-                                "releases the shoot key, so it works on any executor.",
-                                "",
-                                "Turn it on if Auto Green errors or does nothing.",
-                                "Your shots might be a tiny bit less perfect.",
-                                },
-                            Width = 360,
-                        },
-                    },
                 },
             },
             {
@@ -10460,6 +10623,22 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                     toggle("Move Me To The Rim (!)", "DunkMove"),
                     slider("Dunk Range", "DunkRange", 10, 60, 1, studs),
                     toggle("Only When Open", "DunkOpenOnly"),
+                    {
+                        Name = "Only Clean Dunks",
+                        Flag = "DunkClean",
+                        Default = defaults.DunkClean,
+                        Keywords = "dunk open contest layup jumper clean stop",
+                        Info = {
+                            Title = "Only Clean Dunks",
+                            Lines = {
+                                "Goes only when no defender is on you.",
+                                "After 2 tries in a row turn into a layup or",
+                                "jumper, it stops until you dunk yourself or",
+                                "turn this off and on.",
+                            },
+                            Width = 360,
+                        },
+                    },
                     note("only when open uses open range from the auto shoot card"),
                 },
             },
@@ -10556,6 +10735,7 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                 Controls = {
                     slider("Guarded Distance", "DribbleRange", 3, 15, 1, studs),
                     toggle("Stay Inbounds", "StayInbounds"),
+                    toggle("No Moves While Driving", "DribbleNoDrive"),
                     note("never the same move twice in a row. it waits while loop combo is on"),
                 },
             },
@@ -11062,7 +11242,7 @@ return function(OkloUI: any, reload: () -> (), Loader: any): Map?
     local autoDribble = AutoDribble.new(read)
     local ballMagnet = BallMagnet.new(read)
     local combo = Combo.new(read, write)
-    local glide = Glide.new(read)
+    local glide = Glide.new(read, autoGreen)
     local enhancer = Enhancer.new(read)
     local esp = Esp.new(read)
     local rings = Rings.new(read)
@@ -11190,10 +11370,7 @@ return function(OkloUI: any, reload: () -> (), Loader: any): Map?
         end,
         notify = notify,
         status = function(): string
-            if read("AutoGreen") ~= true then
-                return "Auto Green is off"
-            end
-            return "Auto Green: on, press or hold E or your controller shoot button and it lets go on the green"
+            return autoGreen:status()
         end,
     })
     if not built then
@@ -11232,7 +11409,8 @@ return function(OkloUI: any, reload: () -> (), Loader: any): Map?
             pcall(sanitize)
         end
         pcall(Court.refresh, now)
-        if not autoGreen.HookBound and not autoGreen.Binding and now >= hookAt then
+        local ready = now >= hookAt and (workspace:GetAttribute("AeroLoaded") ~= false or now >= hookAt + 20)
+        if not autoGreen.HookBound and not autoGreen.Binding and ready then
             local wanted = false
             for _, flag in COPY_FLAGS do
                 if read(flag) == true then
