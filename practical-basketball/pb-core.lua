@@ -1318,6 +1318,10 @@ end
 
 function AutoGreen.pingLead(self: any): number
     local ping = currentPing()
+    local read = self.Read
+    if read("AutoPing") == false then
+        return ping * (read("PingComp") or 100) / 100
+    end
     return math.max(0, ping - PING_FLOOR)
 end
 
@@ -3379,7 +3383,7 @@ Config.PARENT = {
     PadSize = "MovePad", PadOpacity = "MovePad", PadMoveAll = "MovePad",
     ComboOnce = "DribbleCombo", ComboGuarded = "DribbleCombo",
     TapShoot = "AutoGreen", PumpFake = "AutoGreen", AutoCalibrate = "AutoGreen", RimFront = "AutoGreen", NotifyRelease = "AutoGreen",
-    PlantedShot = "AutoShoot",
+    AutoPing = "AutoGreen", PlantedShot = "AutoShoot",
     StealAlways = "AutoSteal",
     AntiAnkle = "AutoGuard",
     EspTeam = "Esp", EspStamina = "Esp", EspBallOnly = "Esp",
@@ -3390,6 +3394,7 @@ Config.PARENT = {
 Config.DEFAULTS = {
     AutoGreen = false,
     GreenOffset = 0,
+    PingComp = 100,
     AutoCalibrate = true,
     TapShoot = true,
     PumpFake = false,
@@ -3509,6 +3514,7 @@ Config.DEFAULTS = {
     ColorTeam = Color3.fromRGB(105, 235, 135),
     ColorHolder = Color3.fromRGB(255, 215, 80),
     ColorBackground = Color3.fromRGB(16, 16, 22),
+    AutoPing = true,
     IgnoreContest = 0,
     PlantedShot = false,
     StealAlways = false,
@@ -10537,6 +10543,19 @@ function Interface.build(ui: any, actions: { [string]: any }?)
                     },
                 },
                 Advanced = {
+                    toggle("Auto Ping Compensation", "AutoPing"),
+                    {
+                        Name = "Manual Ping Compensation",
+                        Flag = "PingComp",
+                        Min = 0,
+                        Max = 100,
+                        Step = 5,
+                        Default = defaults.PingComp,
+                        Format = percent,
+                        Disabled = function(): boolean
+                            return ui:get("AutoPing") ~= false
+                        end,
+                    },
                     slider("Perfect Chance", "PerfectChance", 0, 100, 5, percent),
                     toggle("Time Layups and Dunks", "LayupGreen"),
                     toggle("Self Calibrate", "AutoCalibrate"),
